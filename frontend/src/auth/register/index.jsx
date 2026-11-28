@@ -137,7 +137,7 @@ function Register() {
             Bienvenido a Nuestro Sistema
           </MDTypography>
           <MDTypography display="block" variant="button" color="white" my={1}>
-            Ingrese sus Datos para Registrarte 
+            Ingresa tus datos para registrarte
           </MDTypography>
         </MDBox>
         <MDBox pt={4} pb={3} px={3}>
@@ -145,7 +145,7 @@ function Register() {
             <MDBox mb={2}>
               <MDInput
                 type="text"
-                label="Name"
+                label="Nombre"
                 variant="standard"
                 fullWidth
                 name="name"
@@ -161,7 +161,7 @@ function Register() {
               />
               {errors.nameError && (
                 <MDTypography variant="caption" color="error" fontWeight="light">
-                  El Nombre no puede estar Vacio
+                  El nombre no puede estar vacío
                 </MDTypography>
               )}
             </MDBox>
@@ -184,7 +184,7 @@ function Register() {
               />
               {errors.emailError && (
                 <MDTypography variant="caption" color="error" fontWeight="light">
-                  Ingrese un Correo Valido
+                  Ingresa un correo válido
                 </MDTypography>
               )}
             </MDBox>
@@ -201,7 +201,7 @@ function Register() {
               />
               {errors.passwordError && (
                 <MDTypography variant="caption" color="error" fontWeight="light">
-                  La contraseña debe tener al menos 8 Caracteres
+                  La contraseña debe tener al menos 8 caracteres
                 </MDTypography>
               )}
             </MDBox>
@@ -224,12 +224,12 @@ function Register() {
                 color="info"
                 textGradient
               >
-                Terminos y Condiciones
+                Términos y condiciones
               </MDTypography>
             </MDBox>
             {errors.agreeError && (
               <MDTypography variant="caption" color="error" fontWeight="light">
-                Debe de Aceptar los Terminos y Condiciones
+                Debes aceptar los términos y condiciones
               </MDTypography>
             )}
             {errors.error && (
@@ -239,12 +239,12 @@ function Register() {
             )}
             <MDBox mt={4} mb={1}>
               <MDButton variant="gradient" color="info" fullWidth type="submit">
-                Registrar
+                Registrarme
               </MDButton>
             </MDBox>
             <MDBox mt={3} mb={1} textAlign="center">
               <MDTypography variant="button" color="text">
-                Ya tienes una Cuenta?{" "}
+                ¿Ya tienes una cuenta?{" "}
                 <MDTypography
                   component={Link}
                   to="/auth/login"
@@ -253,7 +253,7 @@ function Register() {
                   fontWeight="medium"
                   textGradient
                 >
-                  Iniciar Seción
+                  Iniciar sesión
                 </MDTypography>
               </MDTypography>
             </MDBox>

@@ -2,8 +2,6 @@ import { useState, useEffect, useMemo, useContext } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { ThemeProvider } from "@mui/material/styles";
 import CssBaseline from "@mui/material/CssBaseline";
-import Icon from "@mui/material/Icon";
-import MDBox from "components/MDBox";
 import Sidenav from "examples/Sidenav";
 import Configurator from "examples/Configurator";
 import theme from "assets/theme";
@@ -14,7 +12,7 @@ import rtlPlugin from "stylis-plugin-rtl";
 import { CacheProvider } from "@emotion/react";
 import createCache from "@emotion/cache";
 import routes from "routes";
-import { useMaterialUIController, setMiniSidenav, setOpenConfigurator } from "context";
+import { useMaterialUIController, setMiniSidenav } from "context";
 import brandWhite from "assets/images/logo-ct.png";
 import brandDark from "assets/images/logo-ct-dark.png";
 import ProtectedRoute from "examples/ProtectedRoute";
@@ -29,7 +27,7 @@ export default function App() {
   const authContext = useContext(AuthContext);
   const [controller, dispatch] = useMaterialUIController();
   const {
-    miniSidenav, direction, layout, openConfigurator, sidenavColor,
+    miniSidenav, direction, layout, sidenavColor,
     transparentSidenav, whiteSidenav, darkMode,
   } = controller;
   const [onMouseEnter, setOnMouseEnter] = useState(false);
@@ -50,8 +48,6 @@ export default function App() {
     }
   };
 
-  const handleConfiguratorOpen = () => setOpenConfigurator(dispatch, !openConfigurator);
- 
   useEffect(() => {
     document.body.setAttribute("dir", direction);
   }, [direction]);
@@ -80,28 +76,6 @@ export default function App() {
     return null;
   });
 
-  const configsButton = (
-    <MDBox
-      display={{ xs: "none", sm: "flex" }}
-      justifyContent="center"
-      alignItems="center"
-      width="3.25rem"
-      height="3.25rem"
-      bgColor="white"
-      shadow="sm"
-      borderRadius="50%"
-      position="fixed"
-      right="2rem"
-      bottom="2rem"
-      zIndex={99}
-      color="dark"
-      sx={{ cursor: "pointer" }}
-      onClick={handleConfiguratorOpen}
-    >
-      <Icon fontSize="small" color="inherit">settings</Icon>
-    </MDBox>
-  );
-
   const applicationShell = (
     <>
       {layout === "dashboard" && authContext.isAuthenticated && (
@@ -115,7 +89,6 @@ export default function App() {
             onMouseLeave={handleOnMouseLeave}
           />
           <Configurator />
-          {configsButton}
         </>
       )}
       {layout === "vr" && <Configurator />}

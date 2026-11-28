@@ -120,10 +120,10 @@ const PasswordReset = () => {
           textAlign="center"
         >
           <MDTypography variant="h4" fontWeight="medium" color="white" mt={1}>
-            Unete a Nosotros HOY
+            Restablece tu contraseña
           </MDTypography>
           <MDTypography display="block" variant="button" color="white" my={1}>
-            Introduce tu Nueva Contraseña y su confirmacion para actualizar
+            Introduce tu nueva contraseña y confírmala para actualizarla.
           </MDTypography>
         </MDBox>
         <MDBox pt={4} pb={3} px={3}>
@@ -131,7 +131,7 @@ const PasswordReset = () => {
             <MDBox mb={2}>
               <MDInput
                 type="password"
-                label="Password"
+                label="Nueva contraseña"
                 variant="standard"
                 fullWidth
                 name="password"
@@ -143,7 +143,7 @@ const PasswordReset = () => {
             <MDBox mb={2}>
               <MDInput
                 type="password"
-                label="Password Confirmation"
+                label="Confirmar contraseña"
                 variant="standard"
                 fullWidth
                 name="password_confirmation"
@@ -161,12 +161,12 @@ const PasswordReset = () => {
 
             <MDBox mt={4} mb={1}>
               <MDButton variant="gradient" color="info" fullWidth type="submit">
-                cambiar
+                Cambiar contraseña
               </MDButton>
             </MDBox>
             <MDBox mt={3} mb={1} textAlign="center">
               <MDTypography variant="button" color="text">
-                Ya tienes una Cuenta?{" "}
+                ¿Ya tienes una cuenta?{" "}
                 <MDTypography
                   component={Link}
                   to="/auth/login"
@@ -175,7 +175,7 @@ const PasswordReset = () => {
                   fontWeight="medium"
                   textGradient
                 >
-                  Iniciar Sesion
+                  Iniciar sesión
                 </MDTypography>
               </MDTypography>
             </MDBox>
@@ -185,7 +185,7 @@ const PasswordReset = () => {
       {notification && (
         <MDAlert color="info" mt="20px" dismissible>
           <MDTypography variant="body2" color="white">
-            El Cambio de Contraseña se realizo correctamente
+            El cambio de contraseña se realizó correctamente.
             <MDTypography
               component={Link}
               to="/auth/login"
@@ -193,9 +193,9 @@ const PasswordReset = () => {
               fontWeight="medium"
               color="white"
             >
-              &nbsp;login&nbsp;
+              &nbsp;inicia sesión&nbsp;
             </MDTypography>
-            Autenticate.
+            Autentícate.
           </MDTypography>
         </MDAlert>
       )}

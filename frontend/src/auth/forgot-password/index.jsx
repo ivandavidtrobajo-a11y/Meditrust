@@ -69,7 +69,7 @@ function ForgotPassword() {
         if (err.errors.hasOwnProperty("email")) {
           setError({ err: true, textError: err.errors.email[0] });
         } else {
-          setError({ err: true, textError: "An error occured" });
+          setError({ err: true, textError: "Ocurrió un error. Inténtalo de nuevo." });
         }
       }
       return null;
@@ -91,10 +91,10 @@ function ForgotPassword() {
           textAlign="center"
         >
           <MDTypography variant="h3" fontWeight="medium" color="white" mt={1}>
-            Resetear Contraseña
+            Recuperar contraseña
           </MDTypography>
           <MDTypography display="block" variant="button" color="white" my={1}>
-            Recibiras un Coreo Electrónico en un maximo de 60 segundos.
+            Recibirás un correo electrónico en un máximo de 60 segundos.
           </MDTypography>
         </MDBox>
         <MDBox pt={4} pb={3} px={3}>
@@ -118,7 +118,7 @@ function ForgotPassword() {
             )}
             <MDBox mt={6} mb={1}>
               <MDButton variant="gradient" color="info" fullWidth type="submit">
-                reset
+                Enviar enlace
               </MDButton>
             </MDBox>
           </MDBox>
@@ -128,8 +128,8 @@ function ForgotPassword() {
         <MDAlert color="info" mt="20px" dismissible>
           <MDTypography variant="body2" color="white">
           {isDemo
-              ? "You can't update the password in the demo version"
-              : "Please check your email to reset your password."}
+              ? "No puedes actualizar la contraseña en la versión de demostración."
+              : "Revisa tu correo electrónico para restablecer tu contraseña."}
           </MDTypography>
         </MDAlert>
       )}

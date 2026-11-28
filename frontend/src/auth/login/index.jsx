@@ -8,6 +8,7 @@ import Card from "@mui/material/Card";
 import Switch from "@mui/material/Switch";
 import Grid from "@mui/material/Grid";
 import MuiLink from "@mui/material/Link";
+import Divider from "@mui/material/Divider";
 
 // @mui icons
 import FacebookIcon from "@mui/icons-material/Facebook";
@@ -22,9 +23,6 @@ import MDButton from "components/MDButton";
 
 // Authentication layout components
 import BasicLayoutLanding from "layouts/authentication/components/BasicLayoutLanding";
-
-// Images
-import bgImage from "assets/images/bg-sign-in-basic.jpeg";
 
 import AuthService from "services/auth-service";
 import { AuthContext } from "context";
@@ -87,7 +85,7 @@ function Login() {
       const response = await AuthService.login(myData);
       authContext.login(response.access_token, response.user);
     } catch (res) {
-      const message = res?.detail || res?.message || res?.errors?.[0]?.detail || "Error al iniciar sesión. Revisa la consola.";
+      const message = res?.detail || res?.message || res?.errors?.[0]?.detail || "No se pudo iniciar sesión. Verifica tus datos e inténtalo de nuevo.";
       setCredentialsError(message);
       console.error("Login error:", res);
     }
@@ -106,41 +104,39 @@ function Login() {
   };
 
   return (
-    <BasicLayoutLanding image={bgImage}>
+    <BasicLayoutLanding>
       <Card>
-        <MDBox
-          variant="gradient"
-          bgColor="info"
-          borderRadius="lg"
-          coloredShadow="info"
-          mx={2}
-          mt={-3}
-          p={2}
-          mb={1}
-          textAlign="center"
-        >
-          <MDTypography variant="h4" fontWeight="medium" color="white" mt={1}>
-            Iniciar Seción
+        <MDBox px={3} pt={4} pb={1} textAlign="center">
+          <MDTypography variant="h4" fontWeight="bold" color="text">
+            Iniciar sesión
           </MDTypography>
-          <Grid container spacing={3} justifyContent="center" sx={{ mt: 1, mb: 2 }}>
+          <MDTypography variant="body2" color="text" opacity={0.7} mt={0.5}>
+            Accede a tu cuenta de Meditrust
+          </MDTypography>
+          <Grid container spacing={2} justifyContent="center" sx={{ mt: 2 }}>
             <Grid item xs={2}>
-              <MDTypography component={MuiLink} href="#" variant="body1" color="white">
+              <MDTypography component={MuiLink} href="#" variant="body1" color="text" aria-label="Facebook">
                 <FacebookIcon color="inherit" />
               </MDTypography>
             </Grid>
             <Grid item xs={2}>
-              <MDTypography component={MuiLink} href="#" variant="body1" color="white">
+              <MDTypography component={MuiLink} href="#" variant="body1" color="text" aria-label="GitHub">
                 <GitHubIcon color="inherit" />
               </MDTypography>
             </Grid>
             <Grid item xs={2}>
-              <MDTypography component={MuiLink} href="#" variant="body1" color="white">
+              <MDTypography component={MuiLink} href="#" variant="body1" color="text" aria-label="Google">
                 <GoogleIcon color="inherit" />
               </MDTypography>
             </Grid>
           </Grid>
+          <Divider sx={{ mt: 2 }}>
+            <MDTypography variant="caption" color="text" opacity={0.6}>
+              o continúa con tu correo
+            </MDTypography>
+          </Divider>
         </MDBox>
-        <MDBox pt={4} pb={3} px={3}>
+        <MDBox pt={2} pb={3} px={3}>
           <MDBox component="form" role="form" method="POST" onSubmit={submitHandler}>
             <MDBox mb={2}>
               <MDInput
@@ -173,12 +169,12 @@ function Login() {
                 onClick={handleSetRememberMe}
                 sx={{ cursor: "pointer", userSelect: "none", ml: -1 }}
               >
-                &nbsp;&nbsp;Recordar
+                &nbsp;&nbsp;Recordarme
               </MDTypography>
             </MDBox>
             <MDBox mt={4} mb={1}>
               <MDButton variant="gradient" color="info" fullWidth type="submit">
-                Iniciar Sesión
+                Iniciar sesión
               </MDButton>
             </MDBox>
             {credentialsErros && (
@@ -188,7 +184,7 @@ function Login() {
             )}
             <MDBox mt={3} mb={1} textAlign="center">
               <MDTypography variant="button" color="text">
-                Olvide la contraseña? Resetear{" "}
+                ¿Olvidaste tu contraseña?{" "}
                 <MDTypography
                   component={Link}
                   to="/auth/forgot-password"
@@ -197,13 +193,13 @@ function Login() {
                   fontWeight="medium"
                   textGradient
                 >
-                  AQUI
+                  Restablécela aquí
                 </MDTypography>
               </MDTypography>
             </MDBox>
             <MDBox mb={1} textAlign="center">
               <MDTypography variant="button" color="text">
-                Crear cuenta?{" "}
+                ¿No tienes cuenta?{" "}
                 <MDTypography
                   component={Link}
                   to="/auth/register"
@@ -212,7 +208,7 @@ function Login() {
                   fontWeight="medium"
                   textGradient
                 >
-                  Registrar
+                  Regístrate
                 </MDTypography>
               </MDTypography>
             </MDBox>
