@@ -11,6 +11,8 @@ import ImageOutlinedIcon from "@mui/icons-material/ImageOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import ZoomOutMapOutlinedIcon from "@mui/icons-material/ZoomOutMapOutlined";
 import useMediaQuery from "@mui/material/useMediaQuery";
+import CaptureTimeline, { formatDateTime, getAnalysisStatus } from "components/CaptureTimeline";
+import CaptureReadings from "components/CaptureReadings";
 import CaptureAnalysisPanel from "layouts/doctor-dashboard/CaptureAnalysisPanel";
 import DashboardLayout from "examples/LayoutContainers/DashboardLayout";
 import DashboardNavbar from "examples/Navbars/DashboardNavbar";
@@ -40,8 +42,17 @@ export default function DoctorDashboard() {
   const [captureImageUrls, setCaptureImageUrls] = useState({});
   const [captureImageLoading, setCaptureImageLoading] = useState("");
   const [expandedImage, setExpandedImage] = useState(null);
+  const [selectedPatientId, setSelectedPatientId] = useState("");
+  const [selectedCaptureId, setSelectedCaptureId] = useState("");
   const isMobile = useMediaQuery("(max-width:600px)");
   const captureImageUrlsRef = useRef({});
+
+  const selectedCapture = selectedCaptureId
+    ? (capturesByPatient[selectedPatientId] || []).find(
+        (item) => item.gridfs_id === selectedCaptureId
+      ) || null
+    : null;
+  const selectedStatus = getAnalysisStatus(selectedCapture?.analysis_status);
 
   const loadPatients = useCallback(async () => {
     setLoading(true);
@@ -153,6 +164,17 @@ export default function DoctorDashboard() {
     } finally {
       setCaptureImageLoading("");
     }
+  };
+
+  const openCaptureDetail = (patientId, capture) => {
+    setSelectedPatientId(patientId);
+    setSelectedCaptureId(capture.gridfs_id);
+    if (!captureImageUrls[capture.gridfs_id]) toggleCaptureImage(capture);
+  };
+
+  const closeCaptureDetail = () => {
+    setSelectedPatientId("");
+    setSelectedCaptureId("");
   };
 
   useEffect(() => {
@@ -267,76 +289,14 @@ export default function DoctorDashboard() {
                           {captureLoading === patient.patient_id ? "Consultando capturas..." : "Consultar capturas y experimentos"}
                         </Button>
                         {capturesByPatient[patient.patient_id] && (
-                          <Box mt={1} sx={{ maxHeight: 220, overflowY: "auto" }}>
-                            {capturesByPatient[patient.patient_id].length ? capturesByPatient[patient.patient_id].map((capture) => (
-                              <Box key={capture.gridfs_id} py={1} sx={{ borderBottom: "1px solid", borderColor: "divider" }}>
-                                <Typography variant="body2" fontWeight={600} sx={{ overflowWrap: "anywhere" }}>
-                                  {capture.original_filename || "Captura sin nombre"}
-                                </Typography>
-                                <Typography variant="caption" color="text.secondary" display="block">
-                                  {capture.uploaded_at ? new Date(capture.uploaded_at).toLocaleString() : "Fecha no disponible"}
-                                  {capture.size_bytes ? ` · ${Math.round(capture.size_bytes / 1024)} KB` : ""}
-                                </Typography>
-                                {capture.notes && <Typography variant="caption" display="block">{capture.notes}</Typography>}
-                                <Box mt={1.5} mb={2} p={1.5} sx={{ border: "1px solid", borderColor: "divider", borderRadius: 2 }}>
-                                  <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "stretch", sm: "center" }} spacing={1} mb={1}>
-                                    <Box>
-                                      <Typography variant="subtitle2" fontWeight={700}>Imagen original</Typography>
-                                      <Typography variant="caption" color="text.secondary">Evidencia visual asociada a esta captura</Typography>
-                                    </Box>
-                                    <Button
-                                      size="small"
-                                      variant={captureImageUrls[capture.gridfs_id] ? "text" : "outlined"}
-                                      disabled={captureImageLoading === capture.gridfs_id}
-                                      onClick={() => toggleCaptureImage(capture)}
-                                      startIcon={captureImageLoading === capture.gridfs_id ? <CircularProgress size={16} /> : <ImageOutlinedIcon />}
-                                    >
-                                      {captureImageLoading === capture.gridfs_id ? "Cargando imagen..." : captureImageUrls[capture.gridfs_id] ? "Ocultar imagen" : "Ver imagen original"}
-                                    </Button>
-                                  </Stack>
-                                  {captureImageUrls[capture.gridfs_id] && (
-                                    <Box sx={{ backgroundColor: "action.hover", borderRadius: 1, p: 1 }}>
-                                      <Box
-                                        component="img"
-                                        src={captureImageUrls[capture.gridfs_id]}
-                                        alt={capture.original_filename || "Captura del smartwatch"}
-                                        onClick={() => setExpandedImage({
-                                          url: captureImageUrls[capture.gridfs_id],
-                                          name: capture.original_filename || "Captura del smartwatch",
-                                        })}
-                                        role="button"
-                                        tabIndex={0}
-                                        onKeyDown={(event) => {
-                                          if (event.key === "Enter" || event.key === " ") {
-                                            event.preventDefault();
-                                            setExpandedImage({
-                                              url: captureImageUrls[capture.gridfs_id],
-                                              name: capture.original_filename || "Captura del smartwatch",
-                                            });
-                                          }
-                                        }}
-                                        sx={{
-                                          width: "100%", maxHeight: 360, objectFit: "contain", display: "block",
-                                          borderRadius: 1, cursor: "zoom-in",
-                                        }}
-                                      />
-                                      <Button
-                                        fullWidth size="small" variant="text"
-                                        startIcon={<ZoomOutMapOutlinedIcon />}
-                                        onClick={() => setExpandedImage({
-                                          url: captureImageUrls[capture.gridfs_id],
-                                          name: capture.original_filename || "Captura del smartwatch",
-                                        })}
-                                        sx={{ mt: 0.5 }}
-                                      >
-                                        Ampliar imagen
-                                      </Button>
-                                    </Box>
-                                  )}
-                                </Box>
-                                <CaptureAnalysisPanel patientId={patient.patient_id} capture={capture} onCaptureUpdated={syncCapture} />
-                              </Box>
-                            )) : <Typography variant="body2" color="text.secondary">Esta paciente todavía no ha subido capturas.</Typography>}
+                          <Box mt={2}>
+                            <CaptureTimeline
+                              captures={capturesByPatient[patient.patient_id]}
+                              actionLabel="Revisar captura"
+                              onSelect={(capture) => openCaptureDetail(patient.patient_id, capture)}
+                              emptyMessage="Esta paciente todavía no ha subido capturas."
+                              maxHeight={380}
+                            />
                           </Box>
                         )}
                       </CardContent>
@@ -386,6 +346,146 @@ export default function DoctorDashboard() {
           )}
         </DialogContent>
       </Dialog>
+
+      <Dialog
+        open={Boolean(selectedCapture)}
+        onClose={closeCaptureDetail}
+        fullWidth
+        maxWidth="md"
+        fullScreen={isMobile}
+        aria-labelledby="doctor-capture-detail-title"
+      >
+        <DialogTitle
+          id="doctor-capture-detail-title"
+          sx={{ display: "flex", alignItems: "flex-start", gap: 1, pr: 1 }}
+        >
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography variant="subtitle1" fontWeight={700} sx={{ overflowWrap: "anywhere" }}>
+              {selectedCapture?.original_filename || "Captura"}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              {formatDateTime(selectedCapture?.uploaded_at)}
+            </Typography>
+          </Box>
+          <IconButton size="small" aria-label="Cerrar detalle" onClick={closeCaptureDetail}>
+            <CloseOutlinedIcon fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+
+        <DialogContent dividers>
+          {selectedCapture && (
+            <Stack spacing={2}>
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                <Chip size="small" color={selectedStatus.color} label={selectedStatus.label} />
+                <Typography variant="caption" color="text.secondary">
+                  {selectedCapture.size_bytes
+                    ? `${Math.round(selectedCapture.size_bytes / 1024)} KB · `
+                    : ""}
+                  {selectedCapture.content_type || "tipo desconocido"}
+                </Typography>
+              </Stack>
+
+              {selectedCapture.notes && (
+                <Alert severity="info">
+                  <Typography variant="subtitle2" gutterBottom>
+                    Nota de la paciente
+                  </Typography>
+                  <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>
+                    {selectedCapture.notes}
+                  </Typography>
+                </Alert>
+              )}
+
+              <Box>
+                <Typography variant="subtitle2" fontWeight={700} mb={1}>
+                  Imagen original
+                </Typography>
+                {captureImageUrls[selectedCapture.gridfs_id] ? (
+                  <Box>
+                    <Box
+                      component="img"
+                      src={captureImageUrls[selectedCapture.gridfs_id]}
+                      alt={selectedCapture.original_filename || "Captura del smartwatch"}
+                      onClick={() => setExpandedImage({
+                        url: captureImageUrls[selectedCapture.gridfs_id],
+                        name: selectedCapture.original_filename || "Captura del smartwatch",
+                      })}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          setExpandedImage({
+                            url: captureImageUrls[selectedCapture.gridfs_id],
+                            name: selectedCapture.original_filename || "Captura del smartwatch",
+                          });
+                        }
+                      }}
+                      sx={{
+                        width: "100%",
+                        maxHeight: 380,
+                        objectFit: "contain",
+                        display: "block",
+                        borderRadius: 2,
+                        bgcolor: "action.hover",
+                        cursor: "zoom-in",
+                      }}
+                    />
+                    <Stack direction="row" spacing={1} mt={1}>
+                      <Button
+                        size="small"
+                        startIcon={<ZoomOutMapOutlinedIcon />}
+                        onClick={() => setExpandedImage({
+                          url: captureImageUrls[selectedCapture.gridfs_id],
+                          name: selectedCapture.original_filename || "Captura del smartwatch",
+                        })}
+                      >
+                        Ampliar imagen
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="text"
+                        onClick={() => toggleCaptureImage(selectedCapture)}
+                      >
+                        Ocultar imagen
+                      </Button>
+                    </Stack>
+                  </Box>
+                ) : (
+                  <Button
+                    variant="outlined"
+                    disabled={captureImageLoading === selectedCapture.gridfs_id}
+                    onClick={() => toggleCaptureImage(selectedCapture)}
+                    startIcon={
+                      captureImageLoading === selectedCapture.gridfs_id
+                        ? <CircularProgress size={16} />
+                        : <ImageOutlinedIcon />
+                    }
+                  >
+                    {captureImageLoading === selectedCapture.gridfs_id
+                      ? "Cargando imagen..."
+                      : "Ver imagen original"}
+                  </Button>
+                )}
+              </Box>
+
+              <Box>
+                <Typography variant="subtitle2" fontWeight={700} mb={1}>
+                  Mediciones extraídas
+                </Typography>
+                <CaptureReadings readings={selectedCapture.analysis?.readings} />
+              </Box>
+
+              <CaptureAnalysisPanel
+                patientId={selectedCapture.patient_id}
+                capture={selectedCapture}
+                onCaptureUpdated={syncCapture}
+              />
+            </Stack>
+          )}
+        </DialogContent>
+      </Dialog>
+
       <Footer />
     </DashboardLayout>
   );

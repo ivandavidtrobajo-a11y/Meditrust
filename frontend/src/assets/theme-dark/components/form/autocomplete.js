@@ -25,7 +25,7 @@ import rgba from "assets/theme-dark/functions/rgba";
 
 const { md } = boxShadows;
 const { size } = typography;
-const { text, transparent, light, dark, gradients, background, white } = colors;
+const { text, transparent, light, gradients, background, white } = colors;
 const { borderRadius } = borders;
 
 const autocomplete = {
@@ -69,7 +69,7 @@ const autocomplete = {
     },
 
     groupLabel: {
-      color: dark.main,
+      color: text.main,
     },
 
     loading: {

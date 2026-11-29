@@ -64,7 +64,7 @@ const inputOutlined = {
     },
 
     multiline: {
-      color: grey[700],
+      color: white.main,
       padding: 0,
     },
   },

@@ -2,12 +2,15 @@ import React, { useCallback, useContext, useEffect, useRef, useState } from "rea
 import { AuthContext } from "context";
 import { authenticatedFetch, getAuthToken } from "services/api-client";
 import {
-  Alert, Card, CardContent, Chip, CircularProgress, Divider, Grid,
-  IconButton, Stack, TextField, Typography, Button,
+  Alert, Box, Card, CardContent, Chip, CircularProgress, Dialog, DialogContent,
+  DialogTitle, Divider, Grid, IconButton, Stack, TextField, Typography, Button,
 } from "@mui/material";
 import CloudUploadOutlinedIcon from "@mui/icons-material/CloudUploadOutlined";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import ImageOutlinedIcon from "@mui/icons-material/ImageOutlined";
+import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
+import CaptureTimeline, { formatDateTime, getAnalysisStatus } from "components/CaptureTimeline";
+import CaptureReadings from "components/CaptureReadings";
 import DashboardLayout from "examples/LayoutContainers/DashboardLayout";
 import DashboardNavbar from "examples/Navbars/DashboardNavbar";
 import Footer from "examples/Footer";
@@ -33,11 +36,14 @@ export default function PatientCapture() {
   const [historyError, setHistoryError] = useState("");
   const [imageUrls, setImageUrls] = useState({});
   const [imageLoading, setImageLoading] = useState("");
+  const [selectedCaptureId, setSelectedCaptureId] = useState("");
   const [relationshipStatus, setRelationshipStatus] = useState("loading");
   const [relationshipError, setRelationshipError] = useState("");
   const imageUrlsRef = useRef({});
 
   const canUpload = relationshipStatus === "active";
+  const selectedCapture = history.find((capture) => capture.gridfs_id === selectedCaptureId) || null;
+  const selectedStatus = getAnalysisStatus(selectedCapture?.analysis_status);
 
   const loadRelationships = useCallback(async () => {
     setRelationshipStatus("loading");
@@ -189,6 +195,13 @@ export default function PatientCapture() {
       setImageLoading("");
     }
   };
+
+  const openCaptureDetail = (capture) => {
+    setSelectedCaptureId(capture.gridfs_id);
+    if (!imageUrls[capture.gridfs_id]) toggleImage(capture);
+  };
+
+  const closeCaptureDetail = () => setSelectedCaptureId("");
 
   const submit = async (event) => {
     event.preventDefault();
@@ -403,58 +416,14 @@ export default function PatientCapture() {
                   </Typography>
                 )}
                 {history.length > 0 && (
-                  <Grid container spacing={2} sx={{ mt: 1 }}>
-                    {history.map((capture) => (
-                      <Grid item xs={12} sm={6} md={4} key={capture.gridfs_id}>
-                        <Card variant="outlined" sx={{ height: "100%" }}>
-                          {imageUrls[capture.gridfs_id] && (
-                            <img
-                              src={imageUrls[capture.gridfs_id]}
-                              alt={capture.original_filename || "Captura del paciente"}
-                              style={{ width: "100%", maxHeight: 260, objectFit: "contain", display: "block", background: "#f5f5f5" }}
-                            />
-                          )}
-                          <CardContent>
-                            <Typography variant="subtitle2" sx={{ overflowWrap: "anywhere" }}>
-                              {capture.original_filename || "Imagen sin nombre"}
-                            </Typography>
-                            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                              Tamaño: {Number(capture.size_bytes || 0).toLocaleString()} bytes
-                            </Typography>
-                            <Typography variant="body2" color="text.secondary">
-                              Tipo: {capture.content_type || "Desconocido"}
-                            </Typography>
-                            <Typography variant="body2" color="text.secondary">
-                              Fecha: {capture.uploaded_at ? new Date(capture.uploaded_at).toLocaleString() : "No disponible"}
-                            </Typography>
-                            <Chip size="small" sx={{ mt: 1 }} color={capture.analysis_status === "needs_review" || capture.analysis_status === "analysis_failed" ? "warning" : "default"} label={{ queued: "Análisis en cola", processing: "Analizando captura", retrying: "Reintentando análisis", no_alerts_detected: "Sin alertas detectadas", needs_review: "Requiere revisión médica", analysis_failed: "No se pudo analizar", reviewed: "Revisada por el médico" }[capture.analysis_status] || "Estado del análisis no disponible"} />
-                            {capture.analysis?.readings && (
-                              <Alert severity={capture.analysis.status === "needs_review" || capture.analysis.status === "analysis_failed" ? "warning" : "info"} sx={{ mt: 1 }}>
-                                <Typography variant="caption" display="block">Datos extraídos automáticamente (no constituyen diagnóstico):</Typography>
-                                <Typography variant="body2">{JSON.stringify(capture.analysis.readings)}</Typography>
-                                {capture.analysis.review_reasons?.map((reason, index) => <Typography key={index} variant="caption" display="block">{reason}</Typography>)}
-                              </Alert>
-                            )}
-                            {capture.notes && (
-                              <Typography variant="body2" sx={{ mt: 1, whiteSpace: "pre-wrap" }}>
-                                Nota: {capture.notes}
-                              </Typography>
-                            )}
-                            <Button
-                              fullWidth
-                              sx={{ mt: 2 }}
-                              variant={imageUrls[capture.gridfs_id] ? "text" : "contained"}
-                              disabled={imageLoading === capture.gridfs_id}
-                              onClick={() => toggleImage(capture)}
-                              startIcon={imageLoading === capture.gridfs_id ? <CircularProgress size={16} /> : <ImageOutlinedIcon />}
-                            >
-                              {imageLoading === capture.gridfs_id ? "Cargando imagen..." : imageUrls[capture.gridfs_id] ? "Ocultar imagen" : "Ver imagen"}
-                            </Button>
-                          </CardContent>
-                        </Card>
-                      </Grid>
-                    ))}
-                  </Grid>
+                  <Box sx={{ mt: 2 }}>
+                    <CaptureTimeline
+                      captures={history}
+                      actionLabel="Ver detalle"
+                      onSelect={openCaptureDetail}
+                      emptyMessage="Todavía no has registrado capturas."
+                    />
+                  </Box>
                 )}
 
                 {uploaded.length > 0 && (
@@ -475,6 +444,119 @@ export default function PatientCapture() {
           </Grid>
         </Grid>
       </div>
+
+      <Dialog
+        open={Boolean(selectedCapture)}
+        onClose={closeCaptureDetail}
+        fullWidth
+        maxWidth="sm"
+        aria-labelledby="patient-capture-detail-title"
+      >
+        <DialogTitle
+          id="patient-capture-detail-title"
+          sx={{ display: "flex", alignItems: "flex-start", gap: 1, pr: 1 }}
+        >
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography variant="subtitle1" fontWeight={700} sx={{ overflowWrap: "anywhere" }}>
+              {selectedCapture?.original_filename || "Captura"}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              {formatDateTime(selectedCapture?.uploaded_at)}
+            </Typography>
+          </Box>
+          <IconButton size="small" aria-label="Cerrar detalle" onClick={closeCaptureDetail}>
+            <CloseOutlinedIcon fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+
+        <DialogContent dividers>
+          {selectedCapture && (
+            <Stack spacing={2}>
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                <Chip size="small" color={selectedStatus.color} label={selectedStatus.label} />
+                <Typography variant="caption" color="text.secondary">
+                  {Number(selectedCapture.size_bytes || 0).toLocaleString()} bytes ·{" "}
+                  {selectedCapture.content_type || "tipo desconocido"}
+                </Typography>
+              </Stack>
+
+              {imageUrls[selectedCapture.gridfs_id] ? (
+                <Box>
+                  <Box
+                    component="img"
+                    src={imageUrls[selectedCapture.gridfs_id]}
+                    alt={selectedCapture.original_filename || "Captura del paciente"}
+                    sx={{
+                      width: "100%",
+                      maxHeight: 380,
+                      objectFit: "contain",
+                      display: "block",
+                      borderRadius: 2,
+                      bgcolor: "action.hover",
+                    }}
+                  />
+                  <Button
+                    size="small"
+                    variant="text"
+                    sx={{ mt: 1 }}
+                    onClick={() => toggleImage(selectedCapture)}
+                  >
+                    Ocultar imagen
+                  </Button>
+                </Box>
+              ) : (
+                <Button
+                  variant="outlined"
+                  disabled={imageLoading === selectedCapture.gridfs_id}
+                  onClick={() => toggleImage(selectedCapture)}
+                  startIcon={
+                    imageLoading === selectedCapture.gridfs_id
+                      ? <CircularProgress size={16} />
+                      : <ImageOutlinedIcon />
+                  }
+                >
+                  {imageLoading === selectedCapture.gridfs_id ? "Cargando imagen..." : "Ver imagen"}
+                </Button>
+              )}
+
+              <Box>
+                <Typography variant="subtitle2" fontWeight={700} mb={1}>
+                  Mediciones extraídas
+                </Typography>
+                <CaptureReadings readings={selectedCapture.analysis?.readings} />
+                <Alert severity="info" sx={{ mt: 1 }}>
+                  Estos valores se extraen automáticamente de la imagen y no constituyen un diagnóstico.
+                </Alert>
+              </Box>
+
+              {selectedCapture.analysis?.review_reasons?.length > 0 && (
+                <Alert severity="warning">
+                  <Typography variant="subtitle2" gutterBottom>
+                    Motivos de revisión
+                  </Typography>
+                  {selectedCapture.analysis.review_reasons.map((reason, index) => (
+                    <Typography key={index} variant="body2">
+                      • {reason}
+                    </Typography>
+                  ))}
+                </Alert>
+              )}
+
+              {selectedCapture.notes && (
+                <Box>
+                  <Typography variant="subtitle2" fontWeight={700} mb={0.5}>
+                    Nota de la captura
+                  </Typography>
+                  <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>
+                    {selectedCapture.notes}
+                  </Typography>
+                </Box>
+              )}
+            </Stack>
+          )}
+        </DialogContent>
+      </Dialog>
+
       <Footer />
     </DashboardLayout>
   );

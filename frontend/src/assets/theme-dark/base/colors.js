@@ -14,8 +14,21 @@ Coded by www.creative-tim.com
 */
 
 const colors = {
-  background: { default: "#172630", sidenav: "#1D303A", card: "#243943" },
-  text: { main: "#E3ECEF", focus: "#FFFFFF" },
+  mode: "dark",
+  background: {
+    default: "#172630",
+    sidenav: "#1D303A",
+    card: "#243943",
+    paper: "#243943",
+  },
+  text: {
+    main: "#E3ECEF",
+    focus: "#FFFFFF",
+    primary: "#F1F7F9",
+    secondary: "#B8C7CE",
+    disabled: "#7F929C",
+  },
+  divider: "rgba(227, 236, 239, 0.16)",
   transparent: { main: "transparent" },
   white: { main: "#FFFFFF", focus: "#FFFFFF" },
   black: { light: "#000000", main: "#000000", focus: "#000000" },
