@@ -523,10 +523,18 @@ export default function PatientCapture() {
                 <Typography variant="subtitle2" fontWeight={700} mb={1}>
                   Mediciones extraídas
                 </Typography>
-                <CaptureReadings readings={selectedCapture.analysis?.readings} />
-                <Alert severity="info" sx={{ mt: 1 }}>
-                  Estos valores se extraen automáticamente de la imagen y no constituyen un diagnóstico.
-                </Alert>
+                {selectedCapture.analysis?.readings ? (
+                  <>
+                    <CaptureReadings readings={selectedCapture.analysis.readings} />
+                    <Alert severity="info" sx={{ mt: 1 }}>
+                      Estos valores se extraen automáticamente de la imagen y no constituyen un diagnóstico.
+                    </Alert>
+                  </>
+                ) : (
+                  <Typography variant="body2" color="text.secondary">
+                    Todavía no hay mediciones disponibles para esta captura.
+                  </Typography>
+                )}
               </Box>
 
               {selectedCapture.analysis?.review_reasons?.length > 0 && (

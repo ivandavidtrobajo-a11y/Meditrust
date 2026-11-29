@@ -473,7 +473,13 @@ export default function DoctorDashboard() {
                 <Typography variant="subtitle2" fontWeight={700} mb={1}>
                   Mediciones extraídas
                 </Typography>
-                <CaptureReadings readings={selectedCapture.analysis?.readings} />
+                {selectedCapture.analysis?.readings ? (
+                  <CaptureReadings readings={selectedCapture.analysis.readings} />
+                ) : (
+                  <Typography variant="body2" color="text.secondary">
+                    Todavía no hay mediciones disponibles para esta captura.
+                  </Typography>
+                )}
               </Box>
 
               <CaptureAnalysisPanel
