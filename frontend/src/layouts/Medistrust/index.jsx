@@ -13,6 +13,7 @@ import InputLabel from "@mui/material/InputLabel";
 import Divider from "@mui/material/Divider";
 import MDBox from "components/MDBox";
 import MDTypography from "components/MDTypography";
+import PageHeader from "components/PageHeader";
 import { useNavigate } from "react-router-dom";
 import { useMaterialUIController, setLayout } from "context";
 import { Mirage } from "ldrs/react";
@@ -21,6 +22,7 @@ import { getAuthToken } from "../../services/api-client";
 
 function Medistrust() {
   const [controller, dispatch] = useMaterialUIController();
+  const { darkMode } = controller;
   const navigate = useNavigate();
   const API_BASE = import.meta.env.VITE_AI_API_URL || "http://127.0.0.1:8000";
   const authHeaders = () => ({
@@ -461,22 +463,31 @@ const handleStopIA = async () => {
   };
 
   return (
-    <MDBox pt={6} px={6} pb={6} sx={{ position: "relative" }}>
-      {/* Volver */}
-      <Button
-        variant="contained"
-        color="info"
-        startIcon={<Icon>arrow_back</Icon>}
-        onClick={() => navigate("/doctor-dashboard")}
-        sx={{ mb: 2 }}
-      >
-        Volver al inicio
-      </Button>
+    <MDBox
+      pt={{ xs: 2, md: 4 }}
+      px={{ xs: 2, md: 4 }}
+      pb={{ xs: 3, md: 5 }}
+      sx={{ position: "relative" }}
+    >
+      <PageHeader
+        title="MedisTrust"
+        subtitle="Asistente clínico para consultar tus datos y documentos."
+        actions={
+          <Button
+            variant="contained"
+            color="info"
+            startIcon={<Icon>arrow_back</Icon>}
+            onClick={() => navigate("/doctor-dashboard")}
+          >
+            Volver al inicio
+          </Button>
+        }
+      />
 
-      <Grid container spacing={4} justifyContent="center">
-        {/* HISTORIAL (izquierda) */}
-        <Grid item xs={12} md={3}>
-          <Card sx={{ p: 3, height: "85vh", overflowY: "auto" }}>
+      <Grid container spacing={{ xs: 2, md: 4 }} justifyContent="center">
+        {/* HISTORIAL (izquierda en escritorio, abajo en móvil) */}
+        <Grid item xs={12} md={3} sx={{ order: { xs: 2, md: 1 } }}>
+          <Card sx={{ p: { xs: 2, md: 3 }, height: { xs: "auto", md: "85vh" }, overflowY: "auto" }}>
             <MDBox display="flex" justifyContent="space-between" mb={2}>
               <MDTypography variant="h6" color="info">Historial</MDTypography>
               <Button color="info" title="Nueva conversación" onClick={handleClearHistory}>
@@ -504,14 +515,17 @@ const handleStopIA = async () => {
         </Grid>
 
         {/* CHAT (centro) */}
-        <Grid item xs={12} md={9}>
-          <Card sx={{ p: 4, height: "85vh", display: "flex", flexDirection: "column", position: "relative" }}>
-            <MDTypography variant="h5" color="info" mb={2} textAlign="center">
-              Chat Medistrust
+        <Grid item xs={12} md={9} sx={{ order: { xs: 1, md: 2 } }}>
+          <Card sx={{ p: { xs: 2, md: 4 }, height: { xs: "auto", md: "85vh" }, minHeight: { xs: "70vh", md: 0 }, display: "flex", flexDirection: "column", position: "relative" }}>
+            <MDTypography variant="h6" color="info" mb={2} textAlign="center">
+              Conversación
             </MDTypography>
 
             <MDBox display="flex" justifyContent="center" mb={2}>
-              <FormControl size="small" sx={{ minWidth: 280 }}>
+              <FormControl
+                size="small"
+                sx={{ minWidth: { xs: "100%", sm: 280 }, width: { xs: "100%", sm: "auto" } }}
+              >
                 <InputLabel>Modelo IA</InputLabel>
                 <Select
                   value={selectedModel}
@@ -555,7 +569,7 @@ const handleStopIA = async () => {
             <MDBox sx={{ flex: 1, overflowY: "auto", mb: 2 }}>
               {loading && (
                 <MDBox display="flex" justifyContent="center" mb={2}>
-                  <Mirage size="60" speed="2.5" color="black" />
+                  <Mirage size="60" speed="2.5" color={darkMode ? "#E3ECEF" : "black"} />
                 </MDBox>
               )}
 
@@ -570,20 +584,31 @@ const handleStopIA = async () => {
                     px={2}
                     py={1}
                     borderRadius="10px"
-                    sx={{
-                      backgroundColor: msg.sender === "user" ? "#1a73e8" : "#e0e0e0",
-                      color: msg.sender === "user" ? "white" : "black",
-                      maxWidth: "80%",
+                    sx={(theme) => ({
+                      backgroundColor:
+                        msg.sender === "user" ? theme.palette.info.main : theme.palette.action.hover,
+                      color:
+                        msg.sender === "user"
+                          ? theme.palette.getContrastText(theme.palette.info.main)
+                          : theme.palette.text.primary,
+                      border: msg.sender === "user" ? "none" : `1px solid ${theme.palette.divider}`,
+                      maxWidth: "85%",
                       wordBreak: "break-word",
-                    }}
+                    })}
                   >
-                    <MDTypography>{msg.text}</MDTypography>
+                    <MDTypography
+                      color="inherit"
+                      variant="body2"
+                      sx={{ whiteSpace: "pre-wrap" }}
+                    >
+                      {msg.text}
+                    </MDTypography>
                   </MDBox>
                 </MDBox>
               ))}
             </MDBox>
 
-            <MDBox display="flex" gap={1} mb={1}>
+            <MDBox display="flex" gap={1} mb={1} flexWrap="wrap">
               <TextField
                 fullWidth
                 placeholder="Escribe un mensaje..."
@@ -597,12 +622,13 @@ const handleStopIA = async () => {
                   }
                 }}
                 disabled={loading}
+                sx={{ flex: { xs: "1 1 100%", sm: 1 } }}
               />
-              <Button variant="contained" color="info" onClick={(e) => { e.preventDefault(); handleSend(); }} disabled={loading}><Icon>send</Icon></Button>
-              <Button variant="contained" color="error" onClick={handleStopIA}><Icon>stop</Icon> Detener IA</Button>
+              <Button sx={{ flex: { xs: 1, sm: "0 0 auto" } }} variant="contained" color="info" onClick={(e) => { e.preventDefault(); handleSend(); }} disabled={loading}><Icon>send</Icon></Button>
+              <Button sx={{ flex: { xs: 1, sm: "0 0 auto" } }} variant="contained" color="error" onClick={handleStopIA}><Icon>stop</Icon> Detener IA</Button>
             </MDBox>
 
-            <MDBox display="flex" gap={1} justifyContent="center" mb={1}>
+            <MDBox display="flex" gap={1} justifyContent="center" mb={1} flexWrap="wrap">
               <Button
                 variant="contained"
                 color="info"
@@ -674,21 +700,29 @@ const handleStopIA = async () => {
       <MDBox
         sx={{
           position: "fixed",
-          top: "80px",
-          right: 24,
-          width: 360,
+          top: { xs: 72, sm: 80 },
+          right: { xs: 16, sm: 24 },
+          width: { xs: "calc(100% - 32px)", sm: 360 },
           height: "75vh",
           zIndex: 1400,
           boxShadow: 3,
           borderRadius: 2,
-          background: "white",
+          bgcolor: "background.paper",
+          border: "1px solid",
+          borderColor: "divider",
           transform: showSidebar ? "translateX(0)" : "translateX(110%)",
           transition: "transform 300ms ease-in-out",
           overflow: "hidden",
         }}
       >
         {/* Header */}
-        <MDBox display="flex" alignItems="center" justifyContent="space-between" p={2} borderBottom="1px solid #eee">
+        <MDBox
+          display="flex"
+          alignItems="center"
+          justifyContent="space-between"
+          p={2}
+          sx={{ borderBottom: "1px solid", borderColor: "divider" }}
+        >
           <MDTypography variant="h6" color="info">Documentos</MDTypography>
           <MDBox>
             <Button size="small" onClick={() => setShowSidebar(false)}><Icon>close</Icon></Button>
@@ -696,7 +730,7 @@ const handleStopIA = async () => {
         </MDBox>
 
         {/* Search dentro del panel */}
-        <MDBox p={2} borderBottom="1px solid #f0f0f0">
+        <MDBox p={2} sx={{ borderBottom: "1px solid", borderColor: "divider" }}>
           <TextField
             fullWidth
             placeholder="Buscar documentos..."
@@ -709,7 +743,7 @@ const handleStopIA = async () => {
         <MDBox sx={{ height: "calc(100% - 120px)", overflowY: "auto", p: 2 }}>
           {Array.isArray(filteredDocs) && filteredDocs.length > 0 ? (
             filteredDocs.map((doc) => (
-              <MDBox key={doc.id} display="flex" justifyContent="space-between" alignItems="center" mb={1} p={1} sx={{ borderRadius: 1, background: "#fafafa" }}>
+              <MDBox key={doc.id} display="flex" justifyContent="space-between" alignItems="center" mb={1} p={1} sx={{ borderRadius: 1, bgcolor: "action.hover" }}>
                 <MDBox>
                   <MDTypography variant="body2" sx={{ fontWeight: 500 }}>{doc.nombre}</MDTypography>
                   <MDTypography variant="caption" color="text">Ruta: {doc.ruta}</MDTypography>
@@ -737,7 +771,7 @@ const handleStopIA = async () => {
         </MDBox>
 
         {/* Footer */}
-        <MDBox p={2} borderTop="1px solid #eee" display="flex" justifyContent="space-between">
+        <MDBox p={2} display="flex" justifyContent="space-between" sx={{ borderTop: "1px solid", borderColor: "divider" }}>
           <Button variant="outlined" size="small" onClick={() => {
             setShowSidebar(false);
           }}>

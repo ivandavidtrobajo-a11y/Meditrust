@@ -1,18 +1,3 @@
-/**
-=========================================================
-* Material Dashboard 2 React - v2.1.0
-=========================================================
-
-* Product Page: https://www.creative-tim.com/product/material-dashboard-react
-* Copyright 2022 Creative Tim (https://www.creative-tim.com)
-
-Coded by www.creative-tim.com
-
- =========================================================
-
-* The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-*/
-
 // react-router-dom components
 import { Link } from "react-router-dom";
 
@@ -26,6 +11,27 @@ import Icon from "@mui/material/Icon";
 // Material Dashboard 2 React components
 import MDBox from "components/MDBox";
 import MDTypography from "components/MDTypography";
+
+const ROUTE_LABELS = {
+  dashboard: "Inicio",
+  "doctor-dashboard": "Panel médico",
+  "patient-dashboard": "Mi embarazo",
+  "patient-capture": "Captura de datos",
+  "user-management": "Gestión de usuarios",
+  "user-profile": "Mi perfil",
+  Medistrust: "MedisTrust",
+  smartwatch: "Smartwatch",
+  auth: "Acceso",
+  login: "Iniciar sesión",
+  register: "Registro",
+  "forgot-password": "Recuperar contraseña",
+  "reset-password": "Restablecer contraseña",
+};
+
+const formatRoute = (value) => {
+  if (!value) return "";
+  return ROUTE_LABELS[value] || String(value).replace(/[-_]/g, " ");
+};
 
 function Breadcrumbs({ icon, title, route, light }) {
   const routes = route.slice(0, -1);
@@ -62,7 +68,7 @@ function Breadcrumbs({ icon, title, route, light }) {
               opacity={light ? 0.8 : 0.5}
               sx={{ lineHeight: 1.2 }}
             >
-              {el}
+              {formatRoute(el)}
             </MDTypography>
           </Link>
         ))}
@@ -73,25 +79,9 @@ function Breadcrumbs({ icon, title, route, light }) {
           color={light ? "white" : "dark"}
           sx={{ lineHeight: 1.2 }}
         >
-          {title.replace("-", " ")}
+          {formatRoute(title)}
         </MDTypography>
       </MuiBreadcrumbs>
-      <MDTypography
-        fontWeight="bold"
-        textTransform="capitalize"
-        variant="h6"
-        color={light ? "white" : "dark"}
-        noWrap
-        sx={{
-          fontSize: { xs: "0.9rem", sm: "1.25rem" },
-          lineHeight: 1.25,
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          maxWidth: "100%",
-        }}
-      >
-        {title.replace("-", " ")}
-      </MDTypography>
     </MDBox>
   );
 }

@@ -20,14 +20,14 @@ import typography from "assets/theme-dark/base/typography";
 // Material Dashboard 2 React Helper Functions
 import pxToRem from "assets/theme-dark/functions/pxToRem";
 
-const { white, text, info, secondary } = colors;
+const { white, info, secondary, success, warning, error, light, dark } = colors;
 const { size } = typography;
 
 const contained = {
   base: {
     backgroundColor: white.main,
     minHeight: pxToRem(37),
-    color: text.main,
+    color: dark.main,
     padding: `${pxToRem(9)} ${pxToRem(24)}`,
 
     "&:hover": {
@@ -65,6 +65,7 @@ const contained = {
 
   primary: {
     backgroundColor: info.main,
+    color: dark.focus,
 
     "&:hover": {
       backgroundColor: info.main,
@@ -77,6 +78,7 @@ const contained = {
 
   secondary: {
     backgroundColor: secondary.main,
+    color: dark.main,
 
     "&:hover": {
       backgroundColor: secondary.main,
@@ -84,6 +86,84 @@ const contained = {
 
     "&:focus:not(:hover)": {
       backgroundColor: secondary.focus,
+    },
+  },
+
+  info: {
+    backgroundColor: info.main,
+    color: dark.focus,
+
+    "&:hover": {
+      backgroundColor: info.focus,
+    },
+
+    "&:focus:not(:hover)": {
+      backgroundColor: info.focus,
+    },
+  },
+
+  success: {
+    backgroundColor: success.main,
+    color: dark.focus,
+
+    "&:hover": {
+      backgroundColor: success.focus,
+    },
+
+    "&:focus:not(:hover)": {
+      backgroundColor: success.focus,
+    },
+  },
+
+  warning: {
+    backgroundColor: warning.main,
+    color: dark.focus,
+
+    "&:hover": {
+      backgroundColor: warning.focus,
+    },
+
+    "&:focus:not(:hover)": {
+      backgroundColor: warning.focus,
+    },
+  },
+
+  error: {
+    backgroundColor: error.main,
+    color: dark.focus,
+
+    "&:hover": {
+      backgroundColor: error.focus,
+    },
+
+    "&:focus:not(:hover)": {
+      backgroundColor: error.focus,
+    },
+  },
+
+  light: {
+    backgroundColor: light.main,
+    color: dark.focus,
+
+    "&:hover": {
+      backgroundColor: light.focus,
+    },
+
+    "&:focus:not(:hover)": {
+      backgroundColor: light.focus,
+    },
+  },
+
+  dark: {
+    backgroundColor: dark.main,
+    color: white.main,
+
+    "&:hover": {
+      backgroundColor: dark.focus,
+    },
+
+    "&:focus:not(:hover)": {
+      backgroundColor: dark.focus,
     },
   },
 };

@@ -18,6 +18,7 @@ import DashboardLayout from "examples/LayoutContainers/DashboardLayout";
 import DashboardNavbar from "examples/Navbars/DashboardNavbar";
 import Footer from "examples/Footer";
 import Header from "layouts/user-profile/Header";
+import PageHeader from "components/PageHeader";
 
 import AuthService from "services/auth-service";
 import { AuthContext } from "context";
@@ -94,7 +95,10 @@ const UserProfile = () => {
   return (
     <DashboardLayout>
       <DashboardNavbar />
-      <MDBox mb={2} />
+      <PageHeader
+        title="Mi perfil"
+        subtitle="Consulta los datos de tu cuenta y actualiza tu contraseña."
+      />
       <Header />
 
       <Grid container spacing={3}>

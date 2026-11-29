@@ -24,6 +24,9 @@ import MDButton from "components/MDButton";
 // Authentication layout components
 import BasicLayoutLanding from "layouts/authentication/components/BasicLayoutLanding";
 
+// Images
+import bgImage from "assets/images/bg-sign-in-meditrust.jpg";
+
 import AuthService from "services/auth-service";
 import { AuthContext } from "context";
 
@@ -104,7 +107,7 @@ function Login() {
   };
 
   return (
-    <BasicLayoutLanding>
+    <BasicLayoutLanding image={bgImage}>
       <Card>
         <MDBox px={3} pt={4} pb={1} textAlign="center">
           <MDTypography variant="h4" fontWeight="bold" color="text">

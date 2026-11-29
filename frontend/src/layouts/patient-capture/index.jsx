@@ -14,6 +14,7 @@ import CaptureReadings from "components/CaptureReadings";
 import DashboardLayout from "examples/LayoutContainers/DashboardLayout";
 import DashboardNavbar from "examples/Navbars/DashboardNavbar";
 import Footer from "examples/Footer";
+import PageHeader from "components/PageHeader";
 
 const API_BASE = import.meta.env.VITE_AI_API_URL || "http://127.0.0.1:8000";
 const MAX_FILES = 5;
@@ -264,21 +265,16 @@ export default function PatientCapture() {
   return (
     <DashboardLayout>
       <DashboardNavbar />
-      <div style={{ padding: "32px 0" }}>
+      <Box py={{ xs: 2, md: 4 }}>
         <Grid container spacing={3} justifyContent="center">
           <Grid item xs={12} lg={9}>
+            <PageHeader
+              icon={<CloudUploadOutlinedIcon />}
+              title="Captura de datos del paciente"
+              subtitle="Adjunta imágenes del smartwatch como si compartieras fotos en un chat."
+            />
             <Card>
               <CardContent sx={{ p: { xs: 2, md: 4 } }}>
-                <Stack direction="row" spacing={1.5} alignItems="center" mb={1}>
-                  <CloudUploadOutlinedIcon color="primary" fontSize="large" />
-                  <div>
-                    <Typography variant="h5" fontWeight={600}>Captura de datos del paciente</Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      Adjunta imágenes del smartwatch como si compartieras fotos en un chat.
-                    </Typography>
-                  </div>
-                </Stack>
-                <Divider sx={{ my: 3 }} />
 
                 {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
                 {message && <Alert severity="success" sx={{ mb: 2 }}>{message}</Alert>}
@@ -443,7 +439,7 @@ export default function PatientCapture() {
             </Card>
           </Grid>
         </Grid>
-      </div>
+      </Box>
 
       <Dialog
         open={Boolean(selectedCapture)}

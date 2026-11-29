@@ -8,9 +8,12 @@ import Menu from "@mui/material/Menu";
 import Icon from "@mui/material/Icon";
 import MDBox from "components/MDBox";
 import MDInput from "components/MDInput";
+import MDTypography from "components/MDTypography";
 import Breadcrumbs from "examples/Breadcrumbs";
 import NotificationItem from "examples/Items/NotificationItem";
 import AuthService from "services/auth-service";
+import brandWhite from "assets/images/logo-ct.png";
+import brandDark from "assets/images/logo-ct-dark.png";
 import {
   navbar, navbarContainer, navbarRow, navbarIconButton, navbarMobileMenu,
 } from "examples/Navbars/DashboardNavbar/styles";
@@ -80,11 +83,54 @@ function DashboardNavbar({ absolute, light, isMini }) {
       sx={(currentTheme) => navbar(currentTheme, { transparentNavbar, absolute, light, darkMode })}
     >
       <Toolbar sx={(currentTheme) => navbarContainer(currentTheme)}>
-        <MDBox color="inherit" sx={(currentTheme) => navbarRow(currentTheme, { isMini })}>
+        <MDBox
+          color="inherit"
+          sx={(currentTheme) => ({
+            ...navbarRow(currentTheme, { isMini }),
+            flex: "1 1 auto",
+            width: "auto",
+            justifyContent: "flex-start",
+          })}
+        >
+          <MDBox
+            component={Link}
+            to="/"
+            aria-label="Ir al inicio"
+            sx={{
+              display: { xs: "flex", sm: "none" },
+              alignItems: "center",
+              gap: 1,
+              minWidth: 0,
+              color: "inherit",
+              textDecoration: "none",
+            }}
+          >
+            <MDBox
+              component="img"
+              src={darkMode ? brandWhite : brandDark}
+              alt="Meditrust"
+              sx={{ width: 30, height: 30, objectFit: "contain", flexShrink: 0 }}
+            />
+            <MDTypography
+              variant="h6"
+              fontWeight="bold"
+              color={light || darkMode ? "white" : "dark"}
+              noWrap
+            >
+              Meditrust
+            </MDTypography>
+          </MDBox>
           <Breadcrumbs icon="home" title={route[route.length - 1]} route={route} light={light} />
         </MDBox>
         {!isMini && (
-          <MDBox sx={(currentTheme) => navbarRow(currentTheme, { isMini })}>
+          <MDBox
+            sx={(currentTheme) => ({
+              ...navbarRow(currentTheme, { isMini }),
+              flex: "0 0 auto",
+              width: "auto",
+              justifyContent: "flex-end",
+            })}
+          >
             <MDBox pr={1} sx={{ display: { xs: "none", sm: "block" } }}>
               <MDInput label="Buscar" />
             </MDBox>

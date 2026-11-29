@@ -11,6 +11,7 @@ import DashboardNavbar from "examples/Navbars/DashboardNavbar";
 import ReportsBarChart from "examples/Charts/BarCharts/ReportsBarChart";
 import ReportsLineChart from "examples/Charts/LineCharts/ReportsLineChart";
 import ComplexStatisticsCard from "examples/Cards/StatisticsCards/ComplexStatisticsCard";
+import PageHeader from "components/PageHeader";
 
 function Dashboard() {
   const [dashboardData, setDashboardData] = useState(null);
@@ -60,6 +61,10 @@ function Dashboard() {
     <DashboardLayout>
       <DashboardNavbar />
       <MDBox py={3}>
+        <PageHeader
+          title="Panel administrativo"
+          subtitle="Resumen de consultas médicas y consultorios registrados."
+        />
         <Grid container spacing={3}>
           {/* TARJETAS CON MES ACTUALIZABLE */}
           <Grid item xs={12} md={6} lg={3}>

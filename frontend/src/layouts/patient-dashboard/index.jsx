@@ -5,6 +5,7 @@ import RefreshOutlinedIcon from "@mui/icons-material/Refresh";
 import DashboardLayout from "examples/LayoutContainers/DashboardLayout";
 import DashboardNavbar from "examples/Navbars/DashboardNavbar";
 import Footer from "examples/Footer";
+import PageHeader from "components/PageHeader";
 import { authenticatedFetch } from "services/api-client";
 
 const API_BASE = import.meta.env.VITE_AI_API_URL || "http://127.0.0.1:8000";
@@ -77,8 +78,10 @@ export default function PatientDashboard() {
     <DashboardLayout>
       <DashboardNavbar />
       <Box py={3}>
-        <Typography variant="h4" fontWeight={700}>Mi embarazo</Typography>
-        <Typography color="text.secondary" mb={3}>Consulta la información registrada por tu equipo médico y vincula tu cuenta.</Typography>
+        <PageHeader
+          title="Mi embarazo"
+          subtitle="Consulta la información registrada por tu equipo médico y vincula tu cuenta."
+        />
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
         {notice && <Alert severity="success" sx={{ mb: 2 }}>{notice}</Alert>}
 

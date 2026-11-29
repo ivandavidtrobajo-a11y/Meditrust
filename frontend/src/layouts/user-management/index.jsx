@@ -9,9 +9,11 @@ import {
 import PersonAddAlt1OutlinedIcon from "@mui/icons-material/PersonAddAlt1Outlined";
 import RefreshOutlinedIcon from "@mui/icons-material/Refresh";
 import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
+import ManageAccountsOutlinedIcon from "@mui/icons-material/ManageAccountsOutlined";
 import DashboardLayout from "examples/LayoutContainers/DashboardLayout";
 import DashboardNavbar from "examples/Navbars/DashboardNavbar";
 import Footer from "examples/Footer";
+import PageHeader from "components/PageHeader";
 
 const API_BASE = import.meta.env.VITE_AI_API_URL || "http://127.0.0.1:8000";
 async function api(path, options = {}) {
@@ -140,13 +142,16 @@ export default function UserManagement() {
     <DashboardLayout>
       <DashboardNavbar />
       <Box py={3}>
-        <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "stretch", sm: "center" }} spacing={2} mb={3}>
-          <Box>
-            <Typography variant="h4" fontWeight={700}>Gestión de usuarios</Typography>
-            <Typography color="text.secondary">Consulta, edita y administra el acceso de las cuentas.</Typography>
-          </Box>
-          <Button variant="outlined" startIcon={<RefreshOutlinedIcon />} onClick={loadUsers} disabled={loading}>Actualizar lista</Button>
-        </Stack>
+        <PageHeader
+          icon={<ManageAccountsOutlinedIcon />}
+          title="Gestión de usuarios"
+          subtitle="Consulta, edita y administra el acceso de las cuentas."
+          actions={
+            <Button variant="outlined" startIcon={<RefreshOutlinedIcon />} onClick={loadUsers} disabled={loading}>
+              Actualizar lista
+            </Button>
+          }
+        />
 
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
         {notice && <Alert severity="success" sx={{ mb: 2 }}>{notice}</Alert>}

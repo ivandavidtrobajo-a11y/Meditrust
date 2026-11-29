@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { authenticatedFetch, getAuthToken } from "services/api-client";
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress,
-  Dialog, DialogContent, DialogTitle, Grid, IconButton, Stack, TextField, Typography,
+  Dialog, DialogContent, DialogTitle, Grid, IconButton, Slider, Stack, TextField, Typography,
 } from "@mui/material";
 import ContentCopyOutlinedIcon from "@mui/icons-material/ContentCopyOutlined";
 import PersonAddAlt1OutlinedIcon from "@mui/icons-material/PersonAddAlt1Outlined";
@@ -10,15 +10,26 @@ import RefreshOutlinedIcon from "@mui/icons-material/Refresh";
 import ImageOutlinedIcon from "@mui/icons-material/ImageOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import ZoomOutMapOutlinedIcon from "@mui/icons-material/ZoomOutMapOutlined";
+import ExpandLessOutlinedIcon from "@mui/icons-material/ExpandLessOutlined";
+import ExpandMoreOutlinedIcon from "@mui/icons-material/ExpandMoreOutlined";
+import MedicalServicesOutlinedIcon from "@mui/icons-material/MedicalServicesOutlined";
+import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
+import ZoomInOutlinedIcon from "@mui/icons-material/ZoomInOutlined";
+import ZoomOutOutlinedIcon from "@mui/icons-material/ZoomOutOutlined";
 import useMediaQuery from "@mui/material/useMediaQuery";
 import CaptureTimeline, { formatDateTime, getAnalysisStatus } from "components/CaptureTimeline";
 import CaptureReadings from "components/CaptureReadings";
 import CaptureAnalysisPanel from "layouts/doctor-dashboard/CaptureAnalysisPanel";
+import PageHeader from "components/PageHeader";
 import DashboardLayout from "examples/LayoutContainers/DashboardLayout";
 import DashboardNavbar from "examples/Navbars/DashboardNavbar";
 import Footer from "examples/Footer";
 
 const API_BASE = import.meta.env.VITE_AI_API_URL || "http://127.0.0.1:8000";
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 8;
+const ZOOM_STEP = 0.5;
+
 async function api(path, options = {}) {
   const response = await authenticatedFetch(`${API_BASE}${path}`, {
     ...options,
@@ -42,6 +53,8 @@ export default function DoctorDashboard() {
   const [captureImageUrls, setCaptureImageUrls] = useState({});
   const [captureImageLoading, setCaptureImageLoading] = useState("");
   const [expandedImage, setExpandedImage] = useState(null);
+  const [imageZoom, setImageZoom] = useState(1);
+  const [hiddenCaptures, setHiddenCaptures] = useState({});
   const [selectedPatientId, setSelectedPatientId] = useState("");
   const [selectedCaptureId, setSelectedCaptureId] = useState("");
   const isMobile = useMediaQuery("(max-width:600px)");
@@ -53,6 +66,22 @@ export default function DoctorDashboard() {
       ) || null
     : null;
   const selectedStatus = getAnalysisStatus(selectedCapture?.analysis_status);
+
+  const clampZoom = (value) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
+  const openExpandedImage = (payload) => {
+    setImageZoom(1);
+    setExpandedImage(payload);
+  };
+  const closeExpandedImage = () => {
+    setExpandedImage(null);
+    setImageZoom(1);
+  };
+  const zoomIn = () => setImageZoom((value) => clampZoom(value + ZOOM_STEP));
+  const zoomOut = () => setImageZoom((value) => clampZoom(value - ZOOM_STEP));
+  const toggleCaptures = (patientId) => setHiddenCaptures((previous) => ({
+    ...previous,
+    [patientId]: !previous[patientId],
+  }));
 
   const loadPatients = useCallback(async () => {
     setLoading(true);
@@ -113,6 +142,7 @@ export default function DoctorDashboard() {
     try {
       const data = await api(`/patient-captures/${encodeURIComponent(patientId)}`);
       setCapturesByPatient((previous) => ({ ...previous, [patientId]: data.captures || [] }));
+      setHiddenCaptures((previous) => ({ ...previous, [patientId]: false }));
     } catch (err) { setError(err.message || "No se pudieron consultar las capturas."); }
     finally { setCaptureLoading(""); }
   };
@@ -206,16 +236,26 @@ export default function DoctorDashboard() {
     <DashboardLayout>
       <DashboardNavbar />
       <Box py={3}>
-        <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "stretch", sm: "center" }} spacing={2} mb={3}>
-          <Box>
-            <Typography variant="h4" fontWeight={700}>Panel médico</Typography>
-            <Typography color="text.secondary">Gestiona las vinculaciones y los datos del embarazo de tus pacientes.</Typography>
-          </Box>
-          <Stack direction="row" spacing={1}>
-            <Button variant="outlined" startIcon={<RefreshOutlinedIcon />} onClick={loadPatients}>Actualizar</Button>
-            <Button variant="contained" startIcon={<PersonAddAlt1OutlinedIcon />} onClick={createCode} disabled={busy}>Generar código</Button>
-          </Stack>
-        </Stack>
+        <PageHeader
+          icon={<MedicalServicesOutlinedIcon />}
+          title="Panel médico"
+          subtitle="Gestiona las vinculaciones y los datos del embarazo de tus pacientes."
+          actions={
+            <>
+              <Button variant="outlined" startIcon={<RefreshOutlinedIcon />} onClick={loadPatients}>
+                Actualizar
+              </Button>
+              <Button
+                variant="contained"
+                startIcon={<PersonAddAlt1OutlinedIcon />}
+                onClick={createCode}
+                disabled={busy}
+              >
+                Generar código
+              </Button>
+            </>
+          }
+        />
 
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
         {notice && <Alert severity="success" sx={{ mb: 2 }}>{notice}</Alert>}
@@ -290,13 +330,40 @@ export default function DoctorDashboard() {
                         </Button>
                         {capturesByPatient[patient.patient_id] && (
                           <Box mt={2}>
-                            <CaptureTimeline
-                              captures={capturesByPatient[patient.patient_id]}
-                              actionLabel="Revisar captura"
-                              onSelect={(capture) => openCaptureDetail(patient.patient_id, capture)}
-                              emptyMessage="Esta paciente todavía no ha subido capturas."
-                              maxHeight={380}
-                            />
+                            <Stack
+                              direction="row"
+                              justifyContent="space-between"
+                              alignItems="center"
+                              spacing={1}
+                              mb={1}
+                            >
+                              <Typography variant="subtitle2" fontWeight={700}>
+                                Historial de capturas
+                              </Typography>
+                              <Button
+                                size="small"
+                                variant="text"
+                                onClick={() => toggleCaptures(patient.patient_id)}
+                                startIcon={
+                                  hiddenCaptures[patient.patient_id]
+                                    ? <ExpandMoreOutlinedIcon />
+                                    : <ExpandLessOutlinedIcon />
+                                }
+                              >
+                                {hiddenCaptures[patient.patient_id]
+                                  ? "Mostrar capturas"
+                                  : "Ocultar capturas"}
+                              </Button>
+                            </Stack>
+                            {!hiddenCaptures[patient.patient_id] && (
+                              <CaptureTimeline
+                                captures={capturesByPatient[patient.patient_id]}
+                                actionLabel="Revisar captura"
+                                onSelect={(capture) => openCaptureDetail(patient.patient_id, capture)}
+                                emptyMessage="Esta paciente todavía no ha subido capturas."
+                                maxHeight={380}
+                              />
+                            )}
                           </Box>
                         )}
                       </CardContent>
@@ -309,7 +376,7 @@ export default function DoctorDashboard() {
       </Box>
       <Dialog
         open={Boolean(expandedImage)}
-        onClose={() => setExpandedImage(null)}
+        onClose={closeExpandedImage}
         fullScreen={isMobile}
         maxWidth="xl"
         fullWidth
@@ -321,28 +388,102 @@ export default function DoctorDashboard() {
           },
         }}
       >
-        <DialogTitle id="capture-image-dialog-title" sx={{ display: "flex", alignItems: "center", gap: 1, pr: 1 }}>
-          <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography variant="subtitle1" fontWeight={700} noWrap>{expandedImage?.name || "Imagen original"}</Typography>
-            <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.7)" }}>
-              Vista ampliada · La imagen conserva sus proporciones originales
-            </Typography>
+        <DialogTitle
+          id="capture-image-dialog-title"
+          sx={{ display: "flex", flexDirection: "column", gap: 1, pr: 1 }}
+        >
+          <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1, width: "100%" }}>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Typography variant="subtitle1" fontWeight={700} noWrap>
+                {expandedImage?.name || "Imagen original"}
+              </Typography>
+              <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.7)" }}>
+                Acerca hasta 8× y desplázate para leer los valores más pequeños.
+              </Typography>
+            </Box>
+            <IconButton aria-label="Cerrar imagen ampliada" onClick={closeExpandedImage} sx={{ color: "#fff" }}>
+              <CloseOutlinedIcon />
+            </IconButton>
           </Box>
-          <IconButton aria-label="Cerrar imagen ampliada" onClick={() => setExpandedImage(null)} sx={{ color: "#fff" }}>
-            <CloseOutlinedIcon />
-          </IconButton>
+          <Stack
+            direction="row"
+            alignItems="center"
+            spacing={1}
+            flexWrap="wrap"
+            useFlexGap
+            sx={{ width: "100%" }}
+          >
+            <IconButton
+              aria-label="Alejar imagen"
+              onClick={zoomOut}
+              disabled={imageZoom <= ZOOM_MIN}
+              sx={{ color: "#fff" }}
+            >
+              <ZoomOutOutlinedIcon />
+            </IconButton>
+            <Slider
+              aria-label="Nivel de zoom"
+              value={imageZoom}
+              min={ZOOM_MIN}
+              max={ZOOM_MAX}
+              step={ZOOM_STEP}
+              onChange={(event, value) => setImageZoom(value)}
+              sx={{ flex: 1, minWidth: 140, maxWidth: 280, color: "info.main" }}
+            />
+            <IconButton
+              aria-label="Acercar imagen"
+              onClick={zoomIn}
+              disabled={imageZoom >= ZOOM_MAX}
+              sx={{ color: "#fff" }}
+            >
+              <ZoomInOutlinedIcon />
+            </IconButton>
+            <Typography
+              variant="caption"
+              sx={{ minWidth: 44, textAlign: "center", color: "rgba(255,255,255,0.85)" }}
+            >
+              {Math.round(imageZoom * 100)}%
+            </Typography>
+            <Button
+              size="small"
+              variant="text"
+              onClick={() => setImageZoom(1)}
+              startIcon={<RestartAltOutlinedIcon />}
+              sx={{ color: "rgba(255,255,255,0.85)" }}
+            >
+              Restablecer
+            </Button>
+          </Stack>
         </DialogTitle>
         <DialogContent
           dividers
-          sx={{ display: "flex", alignItems: "center", justifyContent: "center", p: { xs: 1, sm: 2 }, bgcolor: "#080808" }}
+          sx={{ p: 0, bgcolor: "#080808", overflow: "auto", display: "block" }}
         >
           {expandedImage?.url && (
             <Box
-              component="img"
-              src={expandedImage.url}
-              alt={expandedImage.name || "Captura original del smartwatch"}
-              sx={{ display: "block", maxWidth: "100%", maxHeight: isMobile ? "calc(100dvh - 110px)" : "calc(96vh - 110px)", width: "auto", height: "auto", objectFit: "contain" }}
-            />
+              sx={{
+                minWidth: "100%",
+                minHeight: "100%",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: imageZoom > 1 ? "flex-start" : "center",
+                p: { xs: 1, sm: 2 },
+                boxSizing: "border-box",
+              }}
+            >
+              <Box
+                component="img"
+                src={expandedImage.url}
+                alt={expandedImage.name || "Captura original del smartwatch"}
+                sx={{
+                  display: "block",
+                  width: `${imageZoom * 100}%`,
+                  maxWidth: "none",
+                  height: "auto",
+                  flexShrink: 0,
+                }}
+              />
+            </Box>
           )}
         </DialogContent>
       </Dialog>
@@ -406,7 +547,7 @@ export default function DoctorDashboard() {
                       component="img"
                       src={captureImageUrls[selectedCapture.gridfs_id]}
                       alt={selectedCapture.original_filename || "Captura del smartwatch"}
-                      onClick={() => setExpandedImage({
+                      onClick={() => openExpandedImage({
                         url: captureImageUrls[selectedCapture.gridfs_id],
                         name: selectedCapture.original_filename || "Captura del smartwatch",
                       })}
@@ -415,7 +556,7 @@ export default function DoctorDashboard() {
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
-                          setExpandedImage({
+                          openExpandedImage({
                             url: captureImageUrls[selectedCapture.gridfs_id],
                             name: selectedCapture.original_filename || "Captura del smartwatch",
                           });
@@ -435,7 +576,7 @@ export default function DoctorDashboard() {
                       <Button
                         size="small"
                         startIcon={<ZoomOutMapOutlinedIcon />}
-                        onClick={() => setExpandedImage({
+                        onClick={() => openExpandedImage({
                           url: captureImageUrls[selectedCapture.gridfs_id],
                           name: selectedCapture.original_filename || "Captura del smartwatch",
                         })}
