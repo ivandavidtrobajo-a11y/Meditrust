@@ -24,7 +24,7 @@ function DashboardLayout({ children }) {
         pb: { xs: 3, md: 3 },
         position: "relative",
         overflowX: "clip",
-        [breakpoints.up("xl")]: {
+        [breakpoints.up("lg")]: {
           marginLeft: miniSidenav ? pxToRem(120) : pxToRem(274),
           width: miniSidenav ? `calc(100% - ${pxToRem(120)})` : `calc(100% - ${pxToRem(274)})`,
           transition: transitions.create(["margin-left", "width"], {

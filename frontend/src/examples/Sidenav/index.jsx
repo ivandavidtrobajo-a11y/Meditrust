@@ -14,11 +14,13 @@ import MDTypography from "components/MDTypography";
 import SidenavCollapse from "examples/Sidenav/SidenavCollapse";
 import SidenavRoot from "examples/Sidenav/SidenavRoot";
 import sidenavLogoLabel from "examples/Sidenav/styles/sidenav";
+import AuthService from "services/auth-service";
 import {
   useMaterialUIController,
   setMiniSidenav,
   setTransparentSidenav,
   setWhiteSidenav,
+  setOpenConfigurator,
 } from "context";
 
 function Sidenav({ color, brand, brandName, routes, ...rest }) {
@@ -30,13 +32,26 @@ function Sidenav({ color, brand, brandName, routes, ...rest }) {
   const { miniSidenav, transparentSidenav, whiteSidenav, darkMode, sidenavColor } = controller;
   const location = useLocation();
   const theme = useTheme();
-  const isMobileDrawer = useMediaQuery(theme.breakpoints.down("xl"));
+  const isMobileDrawer = useMediaQuery(theme.breakpoints.down("lg"));
 
   let textColor = "white";
   if (transparentSidenav || (whiteSidenav && !darkMode)) textColor = "dark";
   else if (whiteSidenav && darkMode) textColor = "inherit";
 
   const closeSidenav = () => setMiniSidenav(dispatch, true);
+  const handleOpenConfigurator = () => {
+    closeSidenav();
+    setOpenConfigurator(dispatch, true);
+  };
+  const handleLogOut = async () => {
+    closeSidenav();
+    try {
+      await AuthService.logout();
+    } catch {
+      // La sesión local se cierra aunque el endpoint no responda.
+    }
+    authContext.logout();
+  };
   const isRouteActive = (route) =>
     Boolean(route && (location.pathname === route || location.pathname.startsWith(`${route}/`)));
 
@@ -131,6 +146,7 @@ function Sidenav({ color, brand, brandName, routes, ...rest }) {
       onClose={closeSidenav}
       ModalProps={{ keepMounted: true }}
       ownerState={{ transparentSidenav, whiteSidenav, miniSidenav, darkMode }}
+      sx={{ "& .MuiDrawer-paper": { display: "flex", flexDirection: "column" } }}
     >
       <MDBox pt={3} pb={1} px={3} textAlign="center" position="relative">
         {isMobileDrawer && (
@@ -176,7 +192,7 @@ function Sidenav({ color, brand, brandName, routes, ...rest }) {
           (darkMode && !transparentSidenav && whiteSidenav)
         }
       />
-      <List sx={{ px: 1, pb: 2 }}>
+      <List sx={{ px: 1, pb: 2, flexGrow: 1 }}>
         {visibleRoutes.some((item) => item.type === "examples") && (
           <>
             <MDBox display="flex" flexDirection="column" alignItems="stretch">
@@ -202,6 +218,79 @@ function Sidenav({ color, brand, brandName, routes, ...rest }) {
         )}
         {renderRoutes}
       </List>
+      {isMobileDrawer && (
+        <MDBox px={1} pb={2} pt={1}>
+          <Divider
+            sx={{ mb: 1 }}
+            light={
+              (!darkMode && !whiteSidenav && !transparentSidenav) ||
+              (darkMode && !transparentSidenav && whiteSidenav)
+            }
+          />
+          <MDBox
+            component={NavLink}
+            to="/user-profile"
+            onClick={closeSidenav}
+            color={textColor}
+            display="flex"
+            alignItems="center"
+            px={2}
+            py={1.25}
+            sx={{ borderRadius: 1, "&:hover": { backgroundColor: "action.hover" } }}
+          >
+            <Icon sx={{ mr: 1.5 }}>account_circle</Icon>
+            <MDTypography variant="button" color="inherit" fontWeight="medium">
+              Perfil
+            </MDTypography>
+          </MDBox>
+          <MDBox
+            component="button"
+            type="button"
+            onClick={handleOpenConfigurator}
+            color={textColor}
+            display="flex"
+            alignItems="center"
+            px={2}
+            py={1.25}
+            sx={{
+              width: "100%",
+              border: 0,
+              background: "none",
+              cursor: "pointer",
+              borderRadius: 1,
+              "&:hover": { backgroundColor: "action.hover" },
+            }}
+          >
+            <Icon sx={{ mr: 1.5 }}>settings</Icon>
+            <MDTypography variant="button" color="inherit" fontWeight="medium">
+              Configuración
+            </MDTypography>
+          </MDBox>
+          <MDBox
+            component="button"
+            type="button"
+            onClick={handleLogOut}
+            color={textColor}
+            display="flex"
+            alignItems="center"
+            px={2}
+            py={1.25}
+            sx={{
+              width: "100%",
+              border: 0,
+              background: "none",
+              cursor: "pointer",
+              borderRadius: 1,
+              "&:hover": { backgroundColor: "action.hover" },
+            }}
+          >
+            <Icon sx={{ mr: 1.5 }}>logout</Icon>
+            <MDTypography variant="button" color="inherit" fontWeight="medium">
+              Salir
+            </MDTypography>
+          </MDBox>
+        </MDBox>
+      )}
     </SidenavRoot>
   );
 }

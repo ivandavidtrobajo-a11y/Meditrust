@@ -89,11 +89,13 @@ function DashboardNavbar({ absolute, light, isMini }) {
               <MDInput label="Buscar" />
             </MDBox>
             <MDBox display="flex" alignItems="center" color={light ? "white" : "inherit"}>
-              <Link to="/user-profile" aria-label="Perfil">
-                <IconButton sx={navbarIconButton} size="small" disableRipple aria-label="Perfil">
-                  <Icon sx={iconsStyle}>account_circle</Icon>
-                </IconButton>
-              </Link>
+              <MDBox sx={{ display: { xs: "none", lg: "inline-flex" } }}>
+                <Link to="/user-profile" aria-label="Perfil">
+                  <IconButton sx={navbarIconButton} size="small" disableRipple aria-label="Perfil">
+                    <Icon sx={iconsStyle}>account_circle</Icon>
+                  </IconButton>
+                </Link>
+              </MDBox>
               <IconButton
                 size="small"
                 disableRipple
@@ -110,7 +112,7 @@ function DashboardNavbar({ absolute, light, isMini }) {
                 size="small"
                 disableRipple
                 color="inherit"
-                sx={navbarIconButton}
+                sx={{ ...navbarIconButton, display: { xs: "none", lg: "inline-flex" } }}
                 onClick={handleConfiguratorOpen}
                 aria-label="Configuración visual"
               >
@@ -120,7 +122,7 @@ function DashboardNavbar({ absolute, light, isMini }) {
                 size="small"
                 disableRipple
                 color="inherit"
-                sx={{ ...navbarIconButton, display: { xs: "none", sm: "inline-flex" } }}
+                sx={{ ...navbarIconButton, display: "inline-flex" }}
                 aria-controls="notification-menu"
                 aria-haspopup="true"
                 onClick={handleOpenMenu}
@@ -129,7 +131,7 @@ function DashboardNavbar({ absolute, light, isMini }) {
                 <Icon sx={iconsStyle}>notifications</Icon>
               </IconButton>
               {renderMenu()}
-              <MDBox>
+              <MDBox sx={{ display: { xs: "none", lg: "block" } }}>
                 <MDButton variant="gradient" color="info" size="small" type="button" onClick={handleLogOut}>
                   Salir
                 </MDButton>

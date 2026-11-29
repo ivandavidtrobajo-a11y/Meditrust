@@ -60,7 +60,7 @@ const navbarRow = ({ breakpoints }, { isMini }) => ({
     justifyContent: isMini ? "space-between" : "stretch",
     width: isMini ? "100%" : "max-content",
   },
-  [breakpoints.up("xl")]: { justifyContent: "stretch !important", width: "max-content !important" },
+  [breakpoints.up("lg")]: { justifyContent: "stretch !important", width: "max-content !important" },
 });
 
 const navbarIconButton = ({ typography: { size }, breakpoints }) => ({
@@ -75,7 +75,7 @@ const navbarIconButton = ({ typography: { size }, breakpoints }) => ({
 const navbarMobileMenu = ({ breakpoints }) => ({
   display: "inline-flex",
   lineHeight: 0,
-  [breakpoints.up("xl")]: { display: "none" },
+  [breakpoints.up("lg")]: { display: "none" },
 });
 
 export { navbar, navbarContainer, navbarRow, navbarIconButton, navbarMobileMenu };

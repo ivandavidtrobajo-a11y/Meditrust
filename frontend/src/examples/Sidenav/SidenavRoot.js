@@ -23,7 +23,7 @@ export default styled(Drawer)(({ theme, ownerState }) => {
       easing: transitions.easing.sharp,
       duration: transitions.duration.shorter,
     }),
-    [breakpoints.up("xl")]: {
+    [breakpoints.up("lg")]: {
       boxShadow: transparentSidenav ? "none" : xxl,
       marginBottom: transparentSidenav ? 0 : "inherit",
       left: "0",
@@ -43,7 +43,7 @@ export default styled(Drawer)(({ theme, ownerState }) => {
       easing: transitions.easing.sharp,
       duration: transitions.duration.shorter,
     }),
-    [breakpoints.up("xl")]: {
+    [breakpoints.up("lg")]: {
       boxShadow: transparentSidenav ? "none" : xxl,
       marginBottom: transparentSidenav ? 0 : "inherit",
       left: "0",
@@ -64,7 +64,7 @@ export default styled(Drawer)(({ theme, ownerState }) => {
       width: pxToRem(280),
       boxSizing: "border-box",
       ...(miniSidenav ? drawerCloseStyles() : drawerOpenStyles()),
-      [breakpoints.up("xl")]: { width: miniSidenav ? pxToRem(96) : sidebarWidth },
+      [breakpoints.up("lg")]: { width: miniSidenav ? pxToRem(96) : sidebarWidth },
     },
   };
 });
