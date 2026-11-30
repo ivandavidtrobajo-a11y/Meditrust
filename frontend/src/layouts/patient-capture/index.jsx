@@ -9,8 +9,12 @@ import CloudUploadOutlinedIcon from "@mui/icons-material/CloudUploadOutlined";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import ImageOutlinedIcon from "@mui/icons-material/ImageOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
+import ExpandLessOutlinedIcon from "@mui/icons-material/ExpandLessOutlined";
+import ExpandMoreOutlinedIcon from "@mui/icons-material/ExpandMoreOutlined";
+import ZoomOutMapOutlinedIcon from "@mui/icons-material/ZoomOutMapOutlined";
 import CaptureTimeline, { formatDateTime, getAnalysisStatus } from "components/CaptureTimeline";
 import CaptureReadings from "components/CaptureReadings";
+import ImageZoomDialog from "components/ImageZoomDialog";
 import DashboardLayout from "examples/LayoutContainers/DashboardLayout";
 import DashboardNavbar from "examples/Navbars/DashboardNavbar";
 import Footer from "examples/Footer";
@@ -38,6 +42,8 @@ export default function PatientCapture() {
   const [imageUrls, setImageUrls] = useState({});
   const [imageLoading, setImageLoading] = useState("");
   const [selectedCaptureId, setSelectedCaptureId] = useState("");
+  const [expandedImage, setExpandedImage] = useState(null);
+  const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [relationshipStatus, setRelationshipStatus] = useState("loading");
   const [relationshipError, setRelationshipError] = useState("");
   const imageUrlsRef = useRef({});
@@ -203,6 +209,12 @@ export default function PatientCapture() {
   };
 
   const closeCaptureDetail = () => setSelectedCaptureId("");
+
+  const openExpandedImage = (capture) => {
+    const url = capture ? imageUrls[capture.gridfs_id] : null;
+    if (!url) return;
+    setExpandedImage({ url, name: capture.original_filename || "Captura del paciente" });
+  };
 
   const submit = async (event) => {
     event.preventDefault();
@@ -396,14 +408,26 @@ export default function PatientCapture() {
                       Consulta los metadatos e imágenes que has registrado desde tu cuenta.
                     </Typography>
                   </div>
-                  <Button
-                    variant="outlined"
-                    onClick={loadHistory}
-                    disabled={historyLoading}
-                    startIcon={historyLoading ? <CircularProgress size={16} /> : <ImageOutlinedIcon />}
-                  >
-                    {historyLoading ? "Consultando..." : "Consultar historial"}
-                  </Button>
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap justifyContent={{ xs: "flex-start", sm: "flex-end" }}>
+                    {history.length > 0 && (
+                      <Button
+                        size="small"
+                        variant="text"
+                        onClick={() => setHistoryCollapsed((value) => !value)}
+                        startIcon={historyCollapsed ? <ExpandMoreOutlinedIcon /> : <ExpandLessOutlinedIcon />}
+                      >
+                        {historyCollapsed ? "Mostrar capturas" : "Ocultar capturas"}
+                      </Button>
+                    )}
+                    <Button
+                      variant="outlined"
+                      onClick={loadHistory}
+                      disabled={historyLoading}
+                      startIcon={historyLoading ? <CircularProgress size={16} /> : <ImageOutlinedIcon />}
+                    >
+                      {historyLoading ? "Consultando..." : "Consultar historial"}
+                    </Button>
+                  </Stack>
                 </Stack>
                 {historyError && <Alert severity="error" sx={{ mt: 2 }}>{historyError}</Alert>}
                 {!historyLoading && history.length === 0 && !historyError && (
@@ -411,7 +435,12 @@ export default function PatientCapture() {
                     Pulsa «Consultar historial» para ver las capturas asociadas a tu cuenta.
                   </Typography>
                 )}
-                {history.length > 0 && (
+                {history.length > 0 && historyCollapsed && (
+                  <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
+                    Historial oculto · {history.length} {history.length === 1 ? "captura" : "capturas"}. Pulsa «Mostrar capturas» para volver a verlo.
+                  </Typography>
+                )}
+                {history.length > 0 && !historyCollapsed && (
                   <Box sx={{ mt: 2 }}>
                     <CaptureTimeline
                       captures={history}
@@ -482,6 +511,15 @@ export default function PatientCapture() {
                     component="img"
                     src={imageUrls[selectedCapture.gridfs_id]}
                     alt={selectedCapture.original_filename || "Captura del paciente"}
+                    onClick={() => openExpandedImage(selectedCapture)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        openExpandedImage(selectedCapture);
+                      }
+                    }}
                     sx={{
                       width: "100%",
                       maxHeight: 380,
@@ -489,16 +527,31 @@ export default function PatientCapture() {
                       display: "block",
                       borderRadius: 2,
                       bgcolor: "action.hover",
+                      cursor: "zoom-in",
+                      transition: "opacity 0.2s ease",
+                      "&:hover": { opacity: 0.92 },
+                      "&:focus-visible": { outline: "2px solid", outlineColor: "info.main", outlineOffset: 2 },
                     }}
                   />
-                  <Button
-                    size="small"
-                    variant="text"
-                    sx={{ mt: 1 }}
-                    onClick={() => toggleImage(selectedCapture)}
-                  >
-                    Ocultar imagen
-                  </Button>
+                  <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap mt={1}>
+                    <Button
+                      size="small"
+                      startIcon={<ZoomOutMapOutlinedIcon />}
+                      onClick={() => openExpandedImage(selectedCapture)}
+                    >
+                      Ampliar imagen
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="text"
+                      onClick={() => toggleImage(selectedCapture)}
+                    >
+                      Ocultar imagen
+                    </Button>
+                  </Stack>
+                  <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+                    Toca o haz clic en la imagen para ampliarla hasta 8×.
+                  </Typography>
                 </Box>
               ) : (
                 <Button
@@ -560,6 +613,13 @@ export default function PatientCapture() {
           )}
         </DialogContent>
       </Dialog>
+
+      <ImageZoomDialog
+        open={Boolean(expandedImage)}
+        image={expandedImage}
+        onClose={() => setExpandedImage(null)}
+        title="Captura del paciente"
+      />
 
       <Footer />
     </DashboardLayout>

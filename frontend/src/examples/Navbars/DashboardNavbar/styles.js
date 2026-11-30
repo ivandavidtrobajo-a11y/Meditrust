@@ -65,7 +65,9 @@ const navbarRow = ({ breakpoints }, { isMini }) => ({
 
 const navbarIconButton = ({ typography: { size }, breakpoints }) => ({
   px: { xs: 0.5, sm: 1 },
-  "& .material-icons, .material-icons-round": { fontSize: `${size.xl} !important` },
+  "& .material-icons, .material-icons-round": {
+    fontSize: { xs: "1.9rem !important", sm: `${size.xl} !important` },
+  },
   "& .MuiTypography-root": {
     display: "none",
     [breakpoints.up("sm")]: { display: "inline-block", lineHeight: 1.2, ml: 0.5 },
@@ -75,6 +77,9 @@ const navbarIconButton = ({ typography: { size }, breakpoints }) => ({
 const navbarMobileMenu = ({ breakpoints }) => ({
   display: "inline-flex",
   lineHeight: 0,
+  "& .material-icons, .material-icons-round": {
+    fontSize: { xs: "2.1rem !important", lg: "1.6rem !important" },
+  },
   [breakpoints.up("lg")]: { display: "none" },
 });
 

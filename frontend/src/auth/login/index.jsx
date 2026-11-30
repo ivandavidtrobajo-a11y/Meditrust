@@ -25,7 +25,7 @@ import MDButton from "components/MDButton";
 import BasicLayoutLanding from "layouts/authentication/components/BasicLayoutLanding";
 
 // Images
-import bgImage from "assets/images/bg-sign-in-meditrust.jpg";
+import bgImage from "assets/images/bg-sign-in-meditrust.svg";
 
 import AuthService from "services/auth-service";
 import { AuthContext } from "context";

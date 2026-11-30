@@ -17,11 +17,16 @@ function BasicLayout({ image, children }) {
         width="100%"
         sx={({ functions: { linearGradient, rgba }, palette: { gradients } }) => ({
           backgroundImage: {
-            xs: linearGradient(gradients.info.main, gradients.dark.state),
+            xs: image
+              ? `${linearGradient(
+                  rgba(gradients.dark.main, 0.6),
+                  rgba(gradients.dark.state, 0.8)
+                )}, url(${image})`
+              : linearGradient(gradients.info.main, gradients.dark.state),
             md: image
               ? `${linearGradient(
-                  rgba(gradients.dark.main, 0.72),
-                  rgba(gradients.dark.state, 0.86)
+                  rgba(gradients.dark.main, 0.42),
+                  rgba(gradients.dark.state, 0.68)
                 )}, url(${image})`
               : linearGradient(gradients.info.main, gradients.dark.state),
           },

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { authenticatedFetch, getAuthToken } from "services/api-client";
 import {
   Alert, Box, Button, Card, CardContent, Chip, CircularProgress,
-  Dialog, DialogContent, DialogTitle, Grid, IconButton, Slider, Stack, TextField, Typography,
+  Dialog, DialogContent, DialogTitle, Grid, IconButton, Stack, TextField, Typography,
 } from "@mui/material";
 import ContentCopyOutlinedIcon from "@mui/icons-material/ContentCopyOutlined";
 import PersonAddAlt1OutlinedIcon from "@mui/icons-material/PersonAddAlt1Outlined";
@@ -13,12 +13,10 @@ import ZoomOutMapOutlinedIcon from "@mui/icons-material/ZoomOutMapOutlined";
 import ExpandLessOutlinedIcon from "@mui/icons-material/ExpandLessOutlined";
 import ExpandMoreOutlinedIcon from "@mui/icons-material/ExpandMoreOutlined";
 import MedicalServicesOutlinedIcon from "@mui/icons-material/MedicalServicesOutlined";
-import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
-import ZoomInOutlinedIcon from "@mui/icons-material/ZoomInOutlined";
-import ZoomOutOutlinedIcon from "@mui/icons-material/ZoomOutOutlined";
 import useMediaQuery from "@mui/material/useMediaQuery";
 import CaptureTimeline, { formatDateTime, getAnalysisStatus } from "components/CaptureTimeline";
 import CaptureReadings from "components/CaptureReadings";
+import ImageZoomDialog from "components/ImageZoomDialog";
 import CaptureAnalysisPanel from "layouts/doctor-dashboard/CaptureAnalysisPanel";
 import PageHeader from "components/PageHeader";
 import DashboardLayout from "examples/LayoutContainers/DashboardLayout";
@@ -26,9 +24,6 @@ import DashboardNavbar from "examples/Navbars/DashboardNavbar";
 import Footer from "examples/Footer";
 
 const API_BASE = import.meta.env.VITE_AI_API_URL || "http://127.0.0.1:8000";
-const ZOOM_MIN = 0.5;
-const ZOOM_MAX = 8;
-const ZOOM_STEP = 0.5;
 
 async function api(path, options = {}) {
   const response = await authenticatedFetch(`${API_BASE}${path}`, {
@@ -53,7 +48,6 @@ export default function DoctorDashboard() {
   const [captureImageUrls, setCaptureImageUrls] = useState({});
   const [captureImageLoading, setCaptureImageLoading] = useState("");
   const [expandedImage, setExpandedImage] = useState(null);
-  const [imageZoom, setImageZoom] = useState(1);
   const [hiddenCaptures, setHiddenCaptures] = useState({});
   const [selectedPatientId, setSelectedPatientId] = useState("");
   const [selectedCaptureId, setSelectedCaptureId] = useState("");
@@ -67,17 +61,8 @@ export default function DoctorDashboard() {
     : null;
   const selectedStatus = getAnalysisStatus(selectedCapture?.analysis_status);
 
-  const clampZoom = (value) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
-  const openExpandedImage = (payload) => {
-    setImageZoom(1);
-    setExpandedImage(payload);
-  };
-  const closeExpandedImage = () => {
-    setExpandedImage(null);
-    setImageZoom(1);
-  };
-  const zoomIn = () => setImageZoom((value) => clampZoom(value + ZOOM_STEP));
-  const zoomOut = () => setImageZoom((value) => clampZoom(value - ZOOM_STEP));
+  const openExpandedImage = (payload) => setExpandedImage(payload);
+  const closeExpandedImage = () => setExpandedImage(null);
   const toggleCaptures = (patientId) => setHiddenCaptures((previous) => ({
     ...previous,
     [patientId]: !previous[patientId],
@@ -374,119 +359,12 @@ export default function DoctorDashboard() {
             </Grid>
           )}
       </Box>
-      <Dialog
+      <ImageZoomDialog
         open={Boolean(expandedImage)}
+        image={expandedImage}
         onClose={closeExpandedImage}
-        fullScreen={isMobile}
-        maxWidth="xl"
-        fullWidth
-        aria-labelledby="capture-image-dialog-title"
-        PaperProps={{
-          sx: {
-            bgcolor: "#111", color: "#fff",
-            ...(!isMobile ? { width: "96vw", maxWidth: "1600px", maxHeight: "96vh" } : {}),
-          },
-        }}
-      >
-        <DialogTitle
-          id="capture-image-dialog-title"
-          sx={{ display: "flex", flexDirection: "column", gap: 1, pr: 1 }}
-        >
-          <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1, width: "100%" }}>
-            <Box sx={{ flex: 1, minWidth: 0 }}>
-              <Typography variant="subtitle1" fontWeight={700} noWrap>
-                {expandedImage?.name || "Imagen original"}
-              </Typography>
-              <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.7)" }}>
-                Acerca hasta 8× y desplázate para leer los valores más pequeños.
-              </Typography>
-            </Box>
-            <IconButton aria-label="Cerrar imagen ampliada" onClick={closeExpandedImage} sx={{ color: "#fff" }}>
-              <CloseOutlinedIcon />
-            </IconButton>
-          </Box>
-          <Stack
-            direction="row"
-            alignItems="center"
-            spacing={1}
-            flexWrap="wrap"
-            useFlexGap
-            sx={{ width: "100%" }}
-          >
-            <IconButton
-              aria-label="Alejar imagen"
-              onClick={zoomOut}
-              disabled={imageZoom <= ZOOM_MIN}
-              sx={{ color: "#fff" }}
-            >
-              <ZoomOutOutlinedIcon />
-            </IconButton>
-            <Slider
-              aria-label="Nivel de zoom"
-              value={imageZoom}
-              min={ZOOM_MIN}
-              max={ZOOM_MAX}
-              step={ZOOM_STEP}
-              onChange={(event, value) => setImageZoom(value)}
-              sx={{ flex: 1, minWidth: 140, maxWidth: 280, color: "info.main" }}
-            />
-            <IconButton
-              aria-label="Acercar imagen"
-              onClick={zoomIn}
-              disabled={imageZoom >= ZOOM_MAX}
-              sx={{ color: "#fff" }}
-            >
-              <ZoomInOutlinedIcon />
-            </IconButton>
-            <Typography
-              variant="caption"
-              sx={{ minWidth: 44, textAlign: "center", color: "rgba(255,255,255,0.85)" }}
-            >
-              {Math.round(imageZoom * 100)}%
-            </Typography>
-            <Button
-              size="small"
-              variant="text"
-              onClick={() => setImageZoom(1)}
-              startIcon={<RestartAltOutlinedIcon />}
-              sx={{ color: "rgba(255,255,255,0.85)" }}
-            >
-              Restablecer
-            </Button>
-          </Stack>
-        </DialogTitle>
-        <DialogContent
-          dividers
-          sx={{ p: 0, bgcolor: "#080808", overflow: "auto", display: "block" }}
-        >
-          {expandedImage?.url && (
-            <Box
-              sx={{
-                minWidth: "100%",
-                minHeight: "100%",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: imageZoom > 1 ? "flex-start" : "center",
-                p: { xs: 1, sm: 2 },
-                boxSizing: "border-box",
-              }}
-            >
-              <Box
-                component="img"
-                src={expandedImage.url}
-                alt={expandedImage.name || "Captura original del smartwatch"}
-                sx={{
-                  display: "block",
-                  width: `${imageZoom * 100}%`,
-                  maxWidth: "none",
-                  height: "auto",
-                  flexShrink: 0,
-                }}
-              />
-            </Box>
-          )}
-        </DialogContent>
-      </Dialog>
+        title="Captura original del smartwatch"
+      />
 
       <Dialog
         open={Boolean(selectedCapture)}

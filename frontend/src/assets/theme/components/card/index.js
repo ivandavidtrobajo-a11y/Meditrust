@@ -25,6 +25,17 @@ const { black, white } = colors;
 const { borderWidth, borderRadius } = borders;
 const { md } = boxShadows;
 
+// Anillo multicolor sutil que usa la misma paleta configurable del panel lateral.
+const outlineColors = [
+  colors.primary.main,
+  colors.info.main,
+  colors.success.main,
+  colors.warning.main,
+  colors.error.main,
+  colors.dark.main,
+];
+const outlineGradient = `conic-gradient(from 140deg, ${outlineColors.join(", ")}, ${colors.primary.main})`;
+
 const card = {
   styleOverrides: {
     root: {
@@ -39,6 +50,24 @@ const card = {
       borderRadius: borderRadius.xl,
       boxShadow: md,
       overflow: "visible",
+      "&::before": {
+        content: '""',
+        position: "absolute",
+        inset: 0,
+        borderRadius: "inherit",
+        padding: "1.5px",
+        background: outlineGradient,
+        WebkitMask: "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+        WebkitMaskComposite: "xor",
+        mask: "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
+        maskComposite: "exclude",
+        opacity: 0.65,
+        pointerEvents: "none",
+        transition: "opacity 250ms ease",
+      },
+      "&:hover::before": {
+        opacity: 0.9,
+      },
     },
   },
 };

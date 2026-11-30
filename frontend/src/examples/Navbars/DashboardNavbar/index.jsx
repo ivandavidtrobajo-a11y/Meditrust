@@ -109,13 +109,14 @@ function DashboardNavbar({ absolute, light, isMini }) {
               component="img"
               src={darkMode ? brandWhite : brandDark}
               alt="Meditrust"
-              sx={{ width: 30, height: 30, objectFit: "contain", flexShrink: 0 }}
+              sx={{ width: { xs: 38, sm: 30 }, height: { xs: 38, sm: 30 }, objectFit: "contain", flexShrink: 0 }}
             />
             <MDTypography
               variant="h6"
               fontWeight="bold"
               color={light || darkMode ? "white" : "dark"}
               noWrap
+              sx={{ fontSize: { xs: "1.35rem", sm: "1.05rem" } }}
             >
               Meditrust
             </MDTypography>
@@ -158,7 +159,7 @@ function DashboardNavbar({ absolute, light, isMini }) {
                 size="small"
                 disableRipple
                 color="inherit"
-                sx={{ ...navbarIconButton, display: { xs: "none", lg: "inline-flex" } }}
+                sx={(theme) => ({ ...navbarIconButton(theme), display: { xs: "none", lg: "inline-flex" } })}
                 onClick={handleConfiguratorOpen}
                 aria-label="Configuración visual"
               >
@@ -168,7 +169,7 @@ function DashboardNavbar({ absolute, light, isMini }) {
                 size="small"
                 disableRipple
                 color="inherit"
-                sx={{ ...navbarIconButton, display: "inline-flex" }}
+                sx={(theme) => ({ ...navbarIconButton(theme), display: "inline-flex" })}
                 aria-controls="notification-menu"
                 aria-haspopup="true"
                 onClick={handleOpenMenu}
