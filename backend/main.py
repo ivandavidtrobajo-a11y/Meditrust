@@ -307,7 +307,72 @@ def register(request: AuthRequest):
     }
 
 
-def _admin_user_payload(user: dict) -> dict:
+def _admin_relationship_map(users) -> dict:
+    """Agrupa los vínculos activos de cada cuenta con su contraparte clínica.
+
+    Un médico puede tener varias pacientes y una paciente varios médicos, por lo
+    que cada entrada del mapa es una lista (posiblemente vacía desde la vista).
+    """
+    db = get_db()
+    user_ids = {str(user["_id"]) for user in users}
+    if not user_ids:
+        return {}
+
+    assignments = list(db.doctor_patient_assignments.find({
+        "status": "active",
+        "$or": [
+            {"doctor_id": {"$in": list(user_ids)}},
+            {"patient_id": {"$in": list(user_ids)}},
+        ],
+    }))
+
+    counterpart_ids = set()
+    for assignment in assignments:
+        for key in ("doctor_id", "patient_id"):
+            value = assignment.get(key)
+            if value:
+                counterpart_ids.add(str(value))
+
+    object_ids = []
+    for value in counterpart_ids:
+        try:
+            object_ids.append(ObjectId(value))
+        except (InvalidId, TypeError):
+            continue
+
+    profiles = {}
+    if object_ids:
+        for profile in db.users.find(
+            {"_id": {"$in": object_ids}},
+            {"name": 1, "email": 1, "role": 1},
+        ):
+            profiles[str(profile["_id"])] = profile
+
+    relationships = {}
+    for assignment in assignments:
+        doctor_id = str(assignment.get("doctor_id") or "")
+        patient_id = str(assignment.get("patient_id") or "")
+        linked_at = assignment.get("created_at")
+        for owner_id, counterpart_id in ((doctor_id, patient_id), (patient_id, doctor_id)):
+            if owner_id not in user_ids or not counterpart_id:
+                continue
+            profile = profiles.get(counterpart_id)
+            if profile is None:
+                continue
+            relationships.setdefault(owner_id, []).append({
+                "id": counterpart_id,
+                "name": profile.get("name", ""),
+                "email": profile.get("email", ""),
+                "role": normalize_role(profile.get("role")),
+                "linked_at": linked_at.isoformat() if linked_at else None,
+            })
+
+    for items in relationships.values():
+        items.sort(key=lambda item: (item.get("name") or item.get("email") or "").lower())
+    return relationships
+
+
+def _admin_user_payload(user: dict, relationships=None) -> dict:
     created_at = user.get("created_at")
     updated_at = user.get("updated_at")
     return {
@@ -318,6 +383,7 @@ def _admin_user_payload(user: dict) -> dict:
         "is_active": user.get("is_active", True) is not False,
         "created_at": created_at.isoformat() if created_at else None,
         "updated_at": updated_at.isoformat() if updated_at else None,
+        "relationships": list(relationships or []),
     }
 
 
@@ -339,8 +405,14 @@ def _audit_admin_user_action(actor: dict, action: str, target: dict, details: di
 def admin_list_users(current_user=Depends(get_current_user)):
     """Lista cuentas sin exponer hashes ni credenciales; solo administradores."""
     require_admin(current_user)
-    users = get_db().users.find({}, {"password": 0}).sort("created_at", -1)
-    return {"users": [_admin_user_payload(user) for user in users]}
+    users = list(get_db().users.find({}, {"password": 0}).sort("created_at", -1))
+    relationship_map = _admin_relationship_map(users)
+    return {
+        "users": [
+            _admin_user_payload(user, relationship_map.get(str(user["_id"])))
+            for user in users
+        ]
+    }
 
 
 @app.get("/admin/users/{user_id}")
@@ -354,7 +426,8 @@ def admin_get_user(user_id: str, current_user=Depends(get_current_user)):
     user = get_db().users.find_one({"_id": object_id}, {"password": 0})
     if user is None:
         raise HTTPException(status_code=404, detail="Cuenta no encontrada.")
-    return {"user": _admin_user_payload(user)}
+    relationships = _admin_relationship_map([user]).get(str(user["_id"]))
+    return {"user": _admin_user_payload(user, relationships)}
 
 
 @app.patch("/admin/users/{user_id}")
@@ -394,7 +467,9 @@ def admin_update_user(
         current_user, "user.updated", target,
         {"previous_email": target.get("email", ""), "new_email": email, "name": name},
     )
-    return {"message": "Cuenta actualizada correctamente.", "user": _admin_user_payload(updated)}
+    return {"message": "Cuenta actualizada correctamente.", "user": _admin_user_payload(
+        updated, _admin_relationship_map([updated]).get(str(updated["_id"]))
+    )}
 
 
 @app.patch("/admin/users/{user_id}/status")
@@ -428,7 +503,9 @@ def admin_update_user_status(
 
     current_status = target.get("is_active", True) is not False
     if current_status == request.is_active:
-        return {"message": "El estado de la cuenta ya estaba actualizado.", "user": _admin_user_payload(target)}
+        return {"message": "El estado de la cuenta ya estaba actualizado.", "user": _admin_user_payload(
+            target, _admin_relationship_map([target]).get(str(target["_id"]))
+        )}
 
     database.users.update_one(
         {"_id": object_id},
@@ -441,7 +518,9 @@ def admin_update_user_status(
         "is_active": request.is_active,
     })
     message = "Cuenta reactivada correctamente." if request.is_active else "Cuenta desactivada correctamente."
-    return {"message": message, "user": _admin_user_payload(updated)}
+    return {"message": message, "user": _admin_user_payload(
+        updated, _admin_relationship_map([updated]).get(str(updated["_id"]))
+    )}
 
 
 @app.post("/admin/doctors", status_code=201)

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import PropTypes from "prop-types";
 import { authenticatedFetch } from "services/api-client";
 import {
   Alert, Avatar, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog,
-  DialogActions, DialogContent, DialogTitle, Divider, Grid, Stack, Table, TableBody,
-  TableCell, TableContainer, TableHead, TableRow, TextField, Typography,
+  DialogActions, DialogContent, DialogTitle, Divider, Stack, Table, TableBody,
+  TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
 } from "@mui/material";
 import PersonAddAlt1OutlinedIcon from "@mui/icons-material/PersonAddAlt1Outlined";
 import RefreshOutlinedIcon from "@mui/icons-material/Refresh";
@@ -38,9 +39,20 @@ const ROLE_META = {
 const roleLabel = (role) => ROLE_META[role]?.label || role || "Sin rol";
 const roleColor = (role) => ROLE_META[role]?.color || "default";
 
+const normalizeRelationship = (link = {}) => ({
+  id: String(link.id ?? link._id ?? link.user_id ?? link.assignment_id ?? ""),
+  name: link.name ?? link.nombre ?? "",
+  email: link.email ?? link.correo ?? "",
+  role: String(link.role ?? link.rol ?? "").trim().toLowerCase(),
+  linkedAt: link.linked_at ?? link.linkedAt ?? null,
+});
+
 const normalizeUser = (user = {}) => {
   const source = user?.attributes ? { ...user, ...user.attributes } : user;
   const id = source.id ?? source._id ?? source.uid ?? "";
+  const relationships = Array.isArray(source.relationships)
+    ? source.relationships.map(normalizeRelationship)
+    : [];
   return {
     id: String(id),
     name: source.name ?? source.nombre ?? source.full_name ?? "",
@@ -48,6 +60,7 @@ const normalizeUser = (user = {}) => {
     role: String(source.role ?? source.rol ?? "").trim().toLowerCase(),
     isActive: (source.is_active ?? source.activo ?? source.active) !== false,
     createdAt: source.created_at ?? source.createdAt ?? source.registro ?? source.registration_date ?? null,
+    relationships,
   };
 };
 
@@ -66,19 +79,67 @@ const formatDate = (value) => {
   return date.toLocaleDateString("es-ES", { day: "2-digit", month: "short", year: "numeric" });
 };
 
-function StatCard({ icon, label, value, color }) {
+const headCellSx = {
+  fontSize: "0.8rem",
+  fontWeight: 700,
+  letterSpacing: "0.05em",
+  textTransform: "uppercase",
+  color: "text.secondary",
+  whiteSpace: "nowrap",
+  py: 1.75,
+  borderBottom: "1px solid",
+  borderColor: "divider",
+};
+
+const bodyCellSx = {
+  fontSize: "0.95rem",
+  py: 2,
+  borderBottom: "1px solid",
+  borderColor: "divider",
+};
+
+const RELATION_META = {
+  medico: { icon: <MedicalServicesOutlinedIcon />, color: "info", prefix: "Dr." },
+  embarazada: { icon: <PregnantWomanOutlinedIcon />, color: "success", prefix: "Pac." },
+};
+
+function Relationships({ links = [] }) {
+  if (!links.length) {
+    return (
+      <Typography variant="body2" color="text.secondary" sx={{ fontStyle: "italic" }}>
+        Sin vínculos
+      </Typography>
+    );
+  }
+
   return (
-    <Card>
-      <CardContent sx={{ display: "flex", alignItems: "center", gap: 1.5, py: 1.75, "&:last-child": { pb: 1.75 } }}>
-        <Avatar sx={{ bgcolor: `${color}.main`, width: 42, height: 42 }}>{icon}</Avatar>
-        <Box minWidth={0}>
-          <Typography variant="h5" fontWeight={700} lineHeight={1.1}>{value}</Typography>
-          <Typography variant="caption" color="text.secondary" noWrap>{label}</Typography>
-        </Box>
-      </CardContent>
-    </Card>
+    <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap">
+      {links.map((link) => {
+        const meta = RELATION_META[link.role] || {};
+        const label = link.name || link.email || "Cuenta";
+        return (
+          <Tooltip
+            key={`${link.id}-${link.linkedAt || ""}`}
+            title={[link.name, link.email].filter(Boolean).join(" · ") || label}
+          >
+            <Chip
+              size="small"
+              icon={meta.icon}
+              label={meta.prefix ? `${meta.prefix} ${label}` : label}
+              color={meta.color || "default"}
+              variant="outlined"
+              sx={{ fontSize: "0.8rem", fontWeight: 600, maxWidth: 240 }}
+            />
+          </Tooltip>
+        );
+      })}
+    </Stack>
   );
 }
+
+Relationships.propTypes = {
+  links: PropTypes.arrayOf(PropTypes.object),
+};
 
 export default function UserManagement() {
   const [users, setUsers] = useState([]);
@@ -191,6 +252,13 @@ export default function UserManagement() {
   const doctorCount = users.filter((user) => user.role === "medico").length;
   const patientCount = users.filter((user) => user.role === "embarazada").length;
 
+  const summary = [
+    { icon: <ManageAccountsOutlinedIcon fontSize="small" />, label: "Cuentas", value: total, color: "primary" },
+    { icon: <CheckCircleOutlineOutlinedIcon fontSize="small" />, label: "Activas", value: activeCount, color: "success" },
+    { icon: <MedicalServicesOutlinedIcon fontSize="small" />, label: "Médicos", value: doctorCount, color: "info" },
+    { icon: <PregnantWomanOutlinedIcon fontSize="small" />, label: "Pacientes", value: patientCount, color: "warning" },
+  ];
+
   const renderActions = (user, fullWidth = false) => (
     <Stack direction="row" spacing={1} justifyContent="flex-end" flexWrap="wrap" useFlexGap>
       <Button
@@ -223,7 +291,7 @@ export default function UserManagement() {
       <Box>
         <Typography fontWeight={700}>No hay cuentas para mostrar</Typography>
         <Typography variant="body2" color="text.secondary">
-          Cuando existan cuentas registradas aparecerán aquí con su correo, rol, estado y fecha de registro.
+          Cuando existan cuentas registradas aparecerán aquí con su correo, rol, estado y vínculos.
         </Typography>
       </Box>
       <Button variant="outlined" startIcon={<RefreshOutlinedIcon />} onClick={loadUsers} disabled={loading}>
@@ -239,7 +307,7 @@ export default function UserManagement() {
         <PageHeader
           icon={<ManageAccountsOutlinedIcon />}
           title="Gestión de usuarios"
-          subtitle="Consulta las cuentas registradas y administra su acceso."
+          subtitle="Consulta las cuentas registradas, sus vínculos clínicos y administra su acceso."
           actions={
             <Button variant="outlined" startIcon={<RefreshOutlinedIcon />} onClick={loadUsers} disabled={loading}>
               Actualizar lista
@@ -250,76 +318,79 @@ export default function UserManagement() {
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
         {notice && <Alert severity="success" sx={{ mb: 2 }}>{notice}</Alert>}
 
-        <Grid container spacing={2} sx={{ mb: 1 }}>
-          <Grid item xs={6} md={3}>
-            <StatCard icon={<ManageAccountsOutlinedIcon fontSize="small" />} label="Cuentas totales" value={total} color="primary" />
-          </Grid>
-          <Grid item xs={6} md={3}>
-            <StatCard icon={<CheckCircleOutlineOutlinedIcon fontSize="small" />} label="Cuentas activas" value={activeCount} color="success" />
-          </Grid>
-          <Grid item xs={6} md={3}>
-            <StatCard icon={<MedicalServicesOutlinedIcon fontSize="small" />} label="Médicos" value={doctorCount} color="info" />
-          </Grid>
-          <Grid item xs={6} md={3}>
-            <StatCard icon={<PregnantWomanOutlinedIcon fontSize="small" />} label="Pacientes" value={patientCount} color="warning" />
-          </Grid>
-        </Grid>
-
-        <Card sx={{ mt: 2 }}>
-          <CardContent>
+        <Card sx={{ mt: 1 }}>
+          <CardContent sx={{ p: { xs: 2, md: 3 }, "&:last-child": { pb: { xs: 2, md: 3 } } }}>
             <Stack
-              direction={{ xs: "column", sm: "row" }}
+              direction={{ xs: "column", md: "row" }}
               justifyContent="space-between"
-              alignItems={{ xs: "flex-start", sm: "center" }}
-              spacing={1}
+              alignItems={{ xs: "flex-start", md: "center" }}
+              spacing={1.5}
               mb={2}
             >
               <Box>
-                <Typography variant="h6" fontWeight={700}>Cuentas registradas</Typography>
+                <Typography variant="h5" fontWeight={700}>Cuentas registradas</Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Usuario, correo, rol, estado y fecha de registro de cada cuenta.
+                  Un vínculo activo por cada médico o paciente asociado a la cuenta.
                 </Typography>
               </Box>
-              <Chip label={`${total} ${total === 1 ? "cuenta" : "cuentas"}`} color="primary" variant="outlined" />
+              <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
+                {summary.map((item) => (
+                  <Chip
+                    key={item.label}
+                    icon={item.icon}
+                    label={`${item.label}: ${item.value}`}
+                    color={item.color}
+                    variant="outlined"
+                    sx={{ fontWeight: 700 }}
+                  />
+                ))}
+              </Stack>
             </Stack>
 
             {loading ? (
-              <Box display="flex" justifyContent="center" py={6}><CircularProgress /></Box>
+              <Box display="flex" justifyContent="center" py={8}><CircularProgress /></Box>
             ) : users.length === 0 ? (
               emptyState
             ) : (
               <>
                 <Box sx={{ display: { xs: "none", md: "block" } }}>
                   <TableContainer sx={{ overflowX: "auto" }}>
-                    <Table>
+                    <Table sx={{ width: "100%", minWidth: 940 }}>
                       <TableHead>
                         <TableRow>
-                          <TableCell>Usuario</TableCell>
-                          <TableCell>Correo</TableCell>
-                          <TableCell>Rol</TableCell>
-                          <TableCell>Estado</TableCell>
-                          <TableCell>Registro</TableCell>
-                          <TableCell align="right">Acciones</TableCell>
+                          <TableCell sx={headCellSx}>Usuario</TableCell>
+                          <TableCell sx={headCellSx}>Rol</TableCell>
+                          <TableCell sx={headCellSx}>Vínculos</TableCell>
+                          <TableCell sx={headCellSx}>Estado</TableCell>
+                          <TableCell sx={headCellSx}>Registro</TableCell>
+                          <TableCell sx={{ ...headCellSx, textAlign: "right" }}>Acciones</TableCell>
                         </TableRow>
                       </TableHead>
                       <TableBody>
                         {users.map((user) => (
                           <TableRow key={user.id} hover>
-                            <TableCell>
+                            <TableCell sx={bodyCellSx}>
                               <Stack direction="row" spacing={1.5} alignItems="center" minWidth={0}>
-                                <Avatar sx={{ width: 34, height: 34, bgcolor: "primary.main", fontSize: 14 }}>
+                                <Avatar sx={{ width: 38, height: 38, bgcolor: "primary.main", fontSize: 15, fontWeight: 700 }}>
                                   {(user.name || user.email || "?").charAt(0).toUpperCase()}
                                 </Avatar>
-                                <Typography variant="body2" fontWeight={600} noWrap>
-                                  {user.name || "Sin nombre"}
-                                </Typography>
+                                <Box minWidth={0}>
+                                  <Typography variant="body1" fontWeight={700} noWrap>
+                                    {user.name || "Sin nombre"}
+                                  </Typography>
+                                  <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>
+                                    {user.email || "Sin correo"}
+                                  </Typography>
+                                </Box>
                               </Stack>
                             </TableCell>
-                            <TableCell sx={{ overflowWrap: "anywhere" }}>{user.email || "—"}</TableCell>
-                            <TableCell>
+                            <TableCell sx={bodyCellSx}>
                               <Chip size="small" label={roleLabel(user.role)} color={roleColor(user.role)} />
                             </TableCell>
-                            <TableCell>
+                            <TableCell sx={{ ...bodyCellSx, minWidth: 220, maxWidth: 360 }}>
+                              <Relationships links={user.relationships} />
+                            </TableCell>
+                            <TableCell sx={bodyCellSx}>
                               <Chip
                                 size="small"
                                 label={user.isActive ? "Activa" : "Desactivada"}
@@ -327,8 +398,10 @@ export default function UserManagement() {
                                 variant={user.isActive ? "filled" : "outlined"}
                               />
                             </TableCell>
-                            <TableCell sx={{ whiteSpace: "nowrap" }}>{formatDate(user.createdAt)}</TableCell>
-                            <TableCell align="right">{renderActions(user)}</TableCell>
+                            <TableCell sx={{ ...bodyCellSx, whiteSpace: "nowrap", color: "text.secondary" }}>
+                              {formatDate(user.createdAt)}
+                            </TableCell>
+                            <TableCell align="right" sx={bodyCellSx}>{renderActions(user)}</TableCell>
                           </TableRow>
                         ))}
                       </TableBody>
@@ -338,18 +411,18 @@ export default function UserManagement() {
 
                 <Stack spacing={1.5} sx={{ display: { xs: "flex", md: "none" } }}>
                   {users.map((user) => (
-                    <Card key={user.id} variant="outlined">
+                    <Card key={user.id} variant="outlined" sx={{ borderRadius: 3 }}>
                       <CardContent sx={{ p: 2, "&:last-child": { pb: 2 } }}>
                         <Stack direction="row" justifyContent="space-between" alignItems="flex-start" spacing={1}>
                           <Stack direction="row" spacing={1.25} alignItems="center" minWidth={0}>
-                            <Avatar sx={{ width: 38, height: 38, bgcolor: "primary.main", fontSize: 15 }}>
+                            <Avatar sx={{ width: 40, height: 40, bgcolor: "primary.main", fontSize: 16, fontWeight: 700 }}>
                               {(user.name || user.email || "?").charAt(0).toUpperCase()}
                             </Avatar>
                             <Box minWidth={0}>
-                              <Typography variant="body2" fontWeight={700} noWrap>
+                              <Typography variant="body1" fontWeight={700} noWrap>
                                 {user.name || "Sin nombre"}
                               </Typography>
-                              <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: "anywhere", display: "block" }}>
+                              <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere", display: "block" }}>
                                 {user.email || "Sin correo"}
                               </Typography>
                             </Box>
@@ -362,13 +435,19 @@ export default function UserManagement() {
                           />
                         </Stack>
                         <Divider sx={{ my: 1.5 }} />
-                        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
+                        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center" mb={1.5}>
                           <Chip size="small" label={roleLabel(user.role)} color={roleColor(user.role)} />
-                          <Typography variant="caption" color="text.secondary">
+                          <Typography variant="body2" color="text.secondary">
                             Registro: {formatDate(user.createdAt)}
                           </Typography>
                         </Stack>
-                        <Box mt={1.5}>{renderActions(user, true)}</Box>
+                        <Typography variant="caption" fontWeight={700} color="text.secondary" textTransform="uppercase">
+                          Vínculos
+                        </Typography>
+                        <Box mt={0.75}>
+                          <Relationships links={user.relationships} />
+                        </Box>
+                        <Box mt={2}>{renderActions(user, true)}</Box>
                       </CardContent>
                     </Card>
                   ))}
@@ -420,6 +499,16 @@ export default function UserManagement() {
               onChange={(e) => setEditForm((v) => ({ ...v, name: e.target.value }))} inputProps={{ minLength: 2, maxLength: 120 }} sx={{ mb: 2, mt: 1 }} />
             <TextField fullWidth required type="email" label="Correo electrónico" value={editForm.email}
               onChange={(e) => setEditForm((v) => ({ ...v, email: e.target.value }))} />
+            {editingUser && (
+              <Box mt={2.5}>
+                <Typography variant="caption" fontWeight={700} color="text.secondary" textTransform="uppercase">
+                  Vínculos activos
+                </Typography>
+                <Box mt={0.75}>
+                  <Relationships links={editingUser.relationships} />
+                </Box>
+              </Box>
+            )}
           </DialogContent>
           <DialogActions>
             <Button onClick={() => setEditingUser(null)} disabled={savingEdit}>Cancelar</Button>

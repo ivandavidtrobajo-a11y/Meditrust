@@ -2,6 +2,8 @@ import { createContext, useContext, useReducer, useMemo, useState, useEffect, us
 import PropTypes from "prop-types";
 import { useLocation, useNavigate } from "react-router-dom";
 import AuthService from "services/auth-service";
+import lightPalette from "assets/theme/base/colors";
+import darkPalette from "assets/theme-dark/base/colors";
 
 const MaterialUI = createContext();
 export const AuthContext = createContext({
@@ -142,6 +144,18 @@ function MaterialUIControllerProvider({ children }) {
     direction: "ltr", layout: "dashboard", darkMode: false };
   const [controller, dispatch] = useReducer(reducer, initialState);
   const value = useMemo(() => [controller, dispatch], [controller, dispatch]);
+
+  // Expone el color de navegación elegido como variable CSS para que cualquier
+  // componente (por ejemplo, el contorno de las tarjetas) lo consuma en tiempo real.
+  useEffect(() => {
+    const palette = controller.darkMode ? darkPalette : lightPalette;
+    const accent = palette?.gradients?.[controller.sidenavColor]?.main
+      || palette?.[controller.sidenavColor]?.main
+      || palette?.info?.main
+      || "#1A73E8";
+    document.documentElement.style.setProperty("--meditrust-accent", accent);
+  }, [controller.darkMode, controller.sidenavColor]);
+
   return <MaterialUI.Provider value={value}>{children}</MaterialUI.Provider>;
 }
 function useMaterialUIController() {

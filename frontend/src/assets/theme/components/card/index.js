@@ -18,23 +18,12 @@ import colors from "assets/theme/base/colors";
 import borders from "assets/theme/base/borders";
 import boxShadows from "assets/theme/base/boxShadows";
 
-// Material Dashboard 2 React Helper Function
-import rgba from "assets/theme/functions/rgba";
-
-const { black, white } = colors;
+const { white } = colors;
 const { borderWidth, borderRadius } = borders;
 const { md } = boxShadows;
 
-// Anillo multicolor sutil que usa la misma paleta configurable del panel lateral.
-const outlineColors = [
-  colors.primary.main,
-  colors.info.main,
-  colors.success.main,
-  colors.warning.main,
-  colors.error.main,
-  colors.dark.main,
-];
-const outlineGradient = `conic-gradient(from 140deg, ${outlineColors.join(", ")}, ${colors.primary.main})`;
+// Contorno conectado al color de acento configurable de la navegación lateral.
+const accentColor = `var(--meditrust-accent, ${colors.info.main})`;
 
 const card = {
   styleOverrides: {
@@ -46,27 +35,12 @@ const card = {
       wordWrap: "break-word",
       backgroundColor: white.main,
       backgroundClip: "border-box",
-      border: `${borderWidth[0]} solid ${rgba(black.main, 0.125)}`,
+      border: `${borderWidth[1]} solid color-mix(in srgb, ${accentColor} 40%, transparent)`,
       borderRadius: borderRadius.xl,
       boxShadow: md,
-      overflow: "visible",
-      "&::before": {
-        content: '""',
-        position: "absolute",
-        inset: 0,
-        borderRadius: "inherit",
-        padding: "1.5px",
-        background: outlineGradient,
-        WebkitMask: "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
-        WebkitMaskComposite: "xor",
-        mask: "linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)",
-        maskComposite: "exclude",
-        opacity: 0.65,
-        pointerEvents: "none",
-        transition: "opacity 250ms ease",
-      },
-      "&:hover::before": {
-        opacity: 0.9,
+      transition: "border-color 250ms ease, box-shadow 250ms ease",
+      "&:hover": {
+        borderColor: accentColor,
       },
     },
   },

@@ -18,12 +18,12 @@ import colors from "assets/theme-dark/base/colors";
 import borders from "assets/theme-dark/base/borders";
 import boxShadows from "assets/theme-dark/base/boxShadows";
 
-// Material Dashboard 2 React Helper Function
-import rgba from "assets/theme-dark/functions/rgba";
-
-const { background, white } = colors;
+const { background } = colors;
 const { borderWidth, borderRadius } = borders;
 const { md } = boxShadows;
+
+// Mismo acento configurable que la navegación lateral.
+const accentColor = `var(--meditrust-accent, ${colors.info.main})`;
 
 const card = {
   styleOverrides: {
@@ -36,10 +36,13 @@ const card = {
       backgroundImage: "none",
       backgroundColor: background.card,
       backgroundClip: "border-box",
-      border: `${borderWidth[0]} solid ${rgba(white.main, 0.08)}`,
+      border: `${borderWidth[1]} solid color-mix(in srgb, ${accentColor} 48%, transparent)`,
       borderRadius: borderRadius.xl,
       boxShadow: md,
-      overflow: "visible",
+      transition: "border-color 250ms ease, box-shadow 250ms ease",
+      "&:hover": {
+        borderColor: accentColor,
+      },
     },
   },
 };

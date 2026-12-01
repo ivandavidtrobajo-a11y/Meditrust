@@ -6,14 +6,6 @@ import { Link } from "react-router-dom";
 // @mui material components
 import Card from "@mui/material/Card";
 import Switch from "@mui/material/Switch";
-import Grid from "@mui/material/Grid";
-import MuiLink from "@mui/material/Link";
-import Divider from "@mui/material/Divider";
-
-// @mui icons
-import FacebookIcon from "@mui/icons-material/Facebook";
-import GitHubIcon from "@mui/icons-material/GitHub";
-import GoogleIcon from "@mui/icons-material/Google";
 
 // Material Dashboard 2 React components
 import MDBox from "components/MDBox";
@@ -25,7 +17,7 @@ import MDButton from "components/MDButton";
 import BasicLayoutLanding from "layouts/authentication/components/BasicLayoutLanding";
 
 // Images
-import bgImage from "assets/images/bg-sign-in-meditrust.svg";
+import bgImage from "assets/images/login-bg-meditrust.jpg";
 
 import AuthService from "services/auth-service";
 import { AuthContext } from "context";
@@ -33,7 +25,6 @@ import { AuthContext } from "context";
 function Login() {
   const authContext = useContext(AuthContext);
 
-  const [user, setUser] = useState({});
   const [credentialsErros, setCredentialsError] = useState(null);
   const [rememberMe, setRememberMe] = useState(false);
 
@@ -46,8 +37,6 @@ function Login() {
     emailError: false,
     passwordError: false,
   });
-
-  const addUserHandler = (newUser) => setUser(newUser);
 
   const handleSetRememberMe = () => setRememberMe(!rememberMe);
 
@@ -75,7 +64,6 @@ function Login() {
     }
 
     const newUser = { email: inputs.email, password: inputs.password };
-    addUserHandler(newUser);
 
     const myData = {
       data: {
@@ -108,38 +96,25 @@ function Login() {
 
   return (
     <BasicLayoutLanding image={bgImage}>
-      <Card>
-        <MDBox px={3} pt={4} pb={1} textAlign="center">
+      <Card
+        sx={{
+          borderRadius: 4,
+          backgroundColor: "rgba(255, 255, 255, 0.92)",
+          backdropFilter: "blur(14px)",
+          WebkitBackdropFilter: "blur(14px)",
+          boxShadow: "0 24px 60px rgba(11, 63, 92, 0.28)",
+          borderColor: "color-mix(in srgb, var(--meditrust-accent, #219E9A) 45%, transparent)",
+        }}
+      >
+        <MDBox px={3} pt={4} pb={2} textAlign="center">
           <MDTypography variant="h4" fontWeight="bold" color="text">
             Iniciar sesión
           </MDTypography>
           <MDTypography variant="body2" color="text" opacity={0.7} mt={0.5}>
             Accede a tu cuenta de Meditrust
           </MDTypography>
-          <Grid container spacing={2} justifyContent="center" sx={{ mt: 2 }}>
-            <Grid item xs={2}>
-              <MDTypography component={MuiLink} href="#" variant="body1" color="text" aria-label="Facebook">
-                <FacebookIcon color="inherit" />
-              </MDTypography>
-            </Grid>
-            <Grid item xs={2}>
-              <MDTypography component={MuiLink} href="#" variant="body1" color="text" aria-label="GitHub">
-                <GitHubIcon color="inherit" />
-              </MDTypography>
-            </Grid>
-            <Grid item xs={2}>
-              <MDTypography component={MuiLink} href="#" variant="body1" color="text" aria-label="Google">
-                <GoogleIcon color="inherit" />
-              </MDTypography>
-            </Grid>
-          </Grid>
-          <Divider sx={{ mt: 2 }}>
-            <MDTypography variant="caption" color="text" opacity={0.6}>
-              o continúa con tu correo
-            </MDTypography>
-          </Divider>
         </MDBox>
-        <MDBox pt={2} pb={3} px={3}>
+        <MDBox pt={1} pb={3} px={3}>
           <MDBox component="form" role="form" method="POST" onSubmit={submitHandler}>
             <MDBox mb={2}>
               <MDInput
@@ -175,7 +150,7 @@ function Login() {
                 &nbsp;&nbsp;Recordarme
               </MDTypography>
             </MDBox>
-            <MDBox mt={4} mb={1}>
+            <MDBox mt={3} mb={1}>
               <MDButton variant="gradient" color="info" fullWidth type="submit">
                 Iniciar sesión
               </MDButton>

@@ -145,9 +145,12 @@ function Configurator() {
 
       <MDBox pt={0.5} pb={3} px={3}>
         <MDBox>
-          <MDTypography variant="h6">Colores de navegacion Lateral</MDTypography>
+          <MDTypography variant="h6">Color de acento del panel</MDTypography>
+          <MDTypography variant="button" color="text" component="p" sx={{ mt: 0.5 }}>
+            Un solo color para la navegación lateral y el contorno de las tarjetas.
+          </MDTypography>
 
-          <MDBox mb={0.5}>
+          <MDBox mb={0.5} mt={1}>
             {sidenavColors.map((color) => (
               <IconButton
                 key={color}
@@ -191,9 +194,9 @@ function Configurator() {
         </MDBox>
 
         <MDBox mt={3} lineHeight={1}>
-          <MDTypography variant="h6">Sidenav Type</MDTypography>
+          <MDTypography variant="h6">Tipo de navegación lateral</MDTypography>
           <MDTypography variant="button" color="text">
-            Elige entre los diferentes tipos de Navegacion Lateral.
+            Elige entre los diferentes tipos de navegación lateral.
           </MDTypography>
 
           <MDBox
