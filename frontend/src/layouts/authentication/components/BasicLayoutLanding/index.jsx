@@ -37,8 +37,8 @@ function BasicLayout({ image, children }) {
           alignItems="center"
           justifyContent="center"
           px={{ xs: 2, sm: 3 }}
-          pt={{ xs: 4, md: 10 }}
-          pb={{ xs: 4, md: 4 }}
+          pt={{ xs: 4, md: 16 }}
+          pb={{ xs: 4, md: 2 }}
         >
           <MDBox width="100%" maxWidth={{ xs: "100%", sm: 400 }}>
             {children}
