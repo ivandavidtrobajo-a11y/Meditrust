@@ -20,7 +20,9 @@ class Neo4jConnection:
 
         self.driver = GraphDatabase.driver(
             self.uri,
-            auth=(self.username, self.password)
+            auth=(self.username, self.password),
+            connection_timeout=15,
+            max_transaction_retry_time=30,
         )
 
     def verify_connection(self):
@@ -101,11 +103,12 @@ class Neo4jConnection:
             )
 
         # ---------------------------------------------------------
-        # 3. CMF
+        # 3. CMF (una sola consulta por lote)
         # ---------------------------------------------------------
 
-        for cmf in cmfs:
+        cmf_names = []
 
+        for cmf in cmfs:
             # Nuestro parser actual produce strings:
             # "CMF 1", "CMF 2", etc.
             if isinstance(cmf, dict):
@@ -113,13 +116,16 @@ class Neo4jConnection:
             else:
                 cmf_nombre = str(cmf).strip()
 
-            if not cmf_nombre:
-                continue
+            if cmf_nombre and cmf_nombre not in cmf_names:
+                cmf_names.append(cmf_nombre)
 
+        if cmf_names:
             self.execute_query(
                 """
+                UNWIND $cmfs AS cmf_nombre
+
                 MERGE (c:CMF {
-                    nombre: $cmf_nombre,
+                    nombre: cmf_nombre,
                     policlinico: $policlinico
                 })
 
@@ -132,116 +138,133 @@ class Neo4jConnection:
                 MERGE (c)-[:PERTENECE_A]->(p)
                 """,
                 {
-                    "cmf_nombre": cmf_nombre,
+                    "cmfs": cmf_names,
                     "policlinico": policlinico
                 }
             )
 
         # ---------------------------------------------------------
-        # 4. Conceptos y registros
+        # 4. Conceptos y registros (lotes con UNWIND)
         # ---------------------------------------------------------
 
-        for concepto in conceptos:
+        conceptos_unicos = {}
+        registros_unicos = {}
 
+        for concepto in conceptos:
             nombre = concepto.get("nombre")
 
             if not nombre:
                 continue
 
-            total_general = concepto.get("total_general")
-            tipo = concepto.get("tipo", "Concepto")
+            conceptos_unicos[nombre] = {
+                "nombre": nombre,
+                "total_general": concepto.get("total_general"),
+                "tipo": concepto.get("tipo", "Concepto"),
+            }
 
-            # -----------------------------------------------------
-            # Crear concepto
-            # -----------------------------------------------------
+            for cmf_nombre, valor in (concepto.get("registros") or {}).items():
+                if valor is None:
+                    continue
 
-            self.execute_query(
-                """
-                MERGE (con:Concepto {
-                    nombre: $nombre,
-                    policlinico: $policlinico
-                })
+                try:
+                    valor_float = float(valor)
+                except (TypeError, ValueError):
+                    continue
 
-                SET con.total_general = $total_general,
-                    con.tipo = $tipo
-                """,
-                {
-                    "nombre": nombre,
-                    "policlinico": policlinico,
-                    "total_general": total_general,
-                    "tipo": tipo
+                registros_unicos[(cmf_nombre, nombre, valor_float)] = {
+                    "cmf": cmf_nombre,
+                    "concepto": nombre,
+                    "valor": valor_float,
                 }
-            )
 
-            # -----------------------------------------------------
-            # Documento -> Concepto
-            # -----------------------------------------------------
+        concept_rows = list(conceptos_unicos.values())
 
+        if concept_rows:
             if filename:
                 self.execute_query(
                     """
-                    MATCH (d:Documento {nombre: $filename})
-                    MATCH (con:Concepto {
-                        nombre: $nombre,
+                    UNWIND $conceptos AS row
+
+                    MERGE (con:Concepto {
+                        nombre: row.nombre,
                         policlinico: $policlinico
                     })
+
+                    SET con.total_general = row.total_general,
+                        con.tipo = row.tipo
+
+                    WITH con
+
+                    MATCH (d:Documento {nombre: $filename})
 
                     MERGE (d)-[:CONTIENE]->(con)
                     """,
                     {
-                        "filename": filename,
-                        "nombre": nombre,
+                        "conceptos": concept_rows,
+                        "policlinico": policlinico,
+                        "filename": filename
+                    }
+                )
+            else:
+                self.execute_query(
+                    """
+                    UNWIND $conceptos AS row
+
+                    MERGE (con:Concepto {
+                        nombre: row.nombre,
+                        policlinico: $policlinico
+                    })
+
+                    SET con.total_general = row.total_general,
+                        con.tipo = row.tipo
+                    """,
+                    {
+                        "conceptos": concept_rows,
                         "policlinico": policlinico
                     }
                 )
 
-            # -----------------------------------------------------
-            # Registros CMF
-            # -----------------------------------------------------
+        registro_rows = list(registros_unicos.values())
+        batch_size = 500
 
-            registros = concepto.get("registros", {})
+        for start in range(0, len(registro_rows), batch_size):
+            batch = registro_rows[start:start + batch_size]
 
-            for cmf_nombre, valor in registros.items():
+            self.execute_query(
+                """
+                UNWIND $registros AS row
 
-                if valor is None:
-                    continue
+                MATCH (c:CMF {
+                    nombre: row.cmf,
+                    policlinico: $policlinico
+                })
 
-                valor_float = float(valor)
+                MATCH (con:Concepto {
+                    nombre: row.concepto,
+                    policlinico: $policlinico
+                })
 
-                self.execute_query(
-                    """
-                    MATCH (c:CMF {
-                        nombre: $cmf_nombre,
-                        policlinico: $policlinico
-                    })
+                MERGE (r:Registro {
+                    policlinico: $policlinico,
+                    cmf: row.cmf,
+                    concepto: row.concepto,
+                    valor: row.valor
+                })
 
-                    MATCH (con:Concepto {
-                        nombre: $nombre,
-                        policlinico: $policlinico
-                    })
-
-                    MERGE (r:Registro {
-                        policlinico: $policlinico,
-                        cmf: $cmf_nombre,
-                        concepto: $nombre,
-                        valor: $valor
-                    })
-
-                    MERGE (r)-[:REGISTRADO_EN]->(c)
-                    MERGE (r)-[:CORRESPONDE_A]->(con)
-                    """,
-                    {
-                        "cmf_nombre": cmf_nombre,
-                        "policlinico": policlinico,
-                        "nombre": nombre,
-                        "valor": valor_float
-                    }
-                )
+                MERGE (r)-[:REGISTRADO_EN]->(c)
+                MERGE (r)-[:CORRESPONDE_A]->(con)
+                """,
+                {
+                    "registros": batch,
+                    "policlinico": policlinico
+                }
+            )
 
         print(
             f"Grafo insertado correctamente: "
-            f"{len(cmfs)} CMF, "
-            f"{len(conceptos)} conceptos"
+            f"{len(cmf_names)} CMF, "
+            f"{len(concept_rows)} conceptos, "
+            f"{len(registro_rows)} registros"
         )
 
 neo4j_connection = Neo4jConnection()

@@ -10,15 +10,10 @@ import re
 import unicodedata
 import json
 import hashlib
+import time
 
-from services.parser import parse_and_insert_consolidado
+from services.parser import ExcelParseError, parse_and_insert_consolidado
 from services.prompt import build_prompt
-from services.pdf_documents import (
-    PdfExtractionError,
-    build_pdf_context,
-    extract_pdf_pages,
-    save_pdf_document,
-)
 from services.llm_service import LLMService
 from database.datasets_db import save_dataset, get_latest_dataset, save_document_node, list_document_nodes, delete_document_node
 from database.mongodb import get_db
@@ -89,7 +84,6 @@ app.add_middleware(
 
 UPLOAD_DIR = os.path.abspath(os.getenv("UPLOAD_DIR", os.path.join(os.getcwd(), "uploads")))
 os.makedirs(UPLOAD_DIR, exist_ok=True)
-MAX_DOCUMENT_BYTES = 25 * 1024 * 1024
 
 TASKS = {}
 
@@ -1149,25 +1143,13 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
     require_role(current_user, "medico", "admin")
 
     original_name = Path(file.filename or "documento.xlsx").name
-    lowered_name = original_name.lower()
-    is_pdf = lowered_name.endswith(".pdf")
-    is_excel = lowered_name.endswith((".xls", ".xlsx"))
-    if not (is_pdf or is_excel):
-        raise HTTPException(
-            status_code=415,
-            detail="Solo se admiten archivos Excel .xls/.xlsx o documentos PDF .pdf.",
-        )
+    if not original_name.lower().endswith((".xls", ".xlsx")):
+        raise HTTPException(status_code=415, detail="Solo se admiten archivos Excel .xls o .xlsx.")
 
     try:
         file_bytes = await file.read()
         if not file_bytes:
             raise HTTPException(status_code=400, detail="El archivo está vacío.")
-
-        if len(file_bytes) > MAX_DOCUMENT_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"El archivo supera el límite de {MAX_DOCUMENT_BYTES // (1024 * 1024)} MB.",
-            )
 
         file_hash = hashlib.sha256(file_bytes).hexdigest()
         database = get_db()
@@ -1175,19 +1157,11 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
         # La huella del contenido, no el nombre, identifica una subida repetida.
         existing = database.documents.find_one({"sha256": file_hash})
         if existing:
-            pdf_info = None
-            if is_pdf:
-                pdf_info = database.pdf_documents.find_one(
-                    {"sha256": file_hash},
-                    {"_id": 0, "page_count": 1},
-                )
             return {
                 "status": "duplicate",
                 "duplicate": True,
-                "kind": "pdf" if is_pdf else "excel",
                 "filename": existing.get("nombre", original_name),
                 "sha256": file_hash,
-                "pages": (pdf_info or {}).get("page_count"),
                 "message": "Este archivo ya fue recibido y registrado. No se volvió a procesar.",
             }
 
@@ -1200,64 +1174,30 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
         with open(file_path, "wb") as output:
             output.write(file_bytes)
 
-        if is_pdf:
-            try:
-                pages = await run_in_threadpool(extract_pdf_pages, file_path)
-            except PdfExtractionError as exc:
-                try:
-                    os.remove(file_path)
-                except OSError:
-                    logging.exception("No se pudo retirar el PDF cuyo procesamiento falló.")
-                raise HTTPException(status_code=422, detail=str(exc))
-            except Exception:
-                logging.exception("Error inesperado extrayendo el texto del PDF.")
-                try:
-                    os.remove(file_path)
-                except OSError:
-                    logging.exception("No se pudo retirar el PDF cuyo procesamiento falló.")
-                raise HTTPException(
-                    status_code=422,
-                    detail="El PDF llegó al servidor, pero no pudo procesarse. Verifica que no esté dañado.",
-                )
-
-            save_pdf_document(
-                database,
-                filename=original_name,
-                sha256=file_hash,
-                path=file_path,
-                pages=pages,
-                uploaded_by=str(current_user.get("_id", "")),
-            )
-            save_document_node(
-                original_name,
-                file_path,
-                contenido=f"PDF con {len(pages)} páginas de texto extraído.",
-                sha256=file_hash,
-            )
-            return {
-                "status": "processed",
-                "duplicate": False,
-                "kind": "pdf",
-                "stored": True,
-                "parsed": True,
-                "mongo_saved": True,
-                "neo4j_saved": False,
-                "filename": original_name,
-                "sha256": file_hash,
-                "pages": len(pages),
-                "path": file_path,
-                "message": f"PDF recibido y analizado: {len(pages)} páginas disponibles para consultas.",
-            }
-
+        started_at = time.perf_counter()
         try:
-            parse_success = parse_and_insert_consolidado(
+            parse_success = await run_in_threadpool(
+                parse_and_insert_consolidado,
                 file_path,
-                documento_nombre=original_name,
-                sha256=file_hash,
+                original_name,
+                file_hash,
             )
+        except ExcelParseError as exc:
+            try:
+                os.remove(file_path)
+            except OSError:
+                logging.exception("No se pudo retirar el Excel cuyo procesamiento falló.")
+            raise HTTPException(status_code=422, detail=str(exc))
         except Exception:
             logging.exception("Error procesando el archivo Excel.")
             parse_success = False
+        logging.info(
+            "Procesamiento Excel finalizado | archivo=%s | bytes=%d | ok=%s | duracion=%.2fs",
+            original_name,
+            len(file_bytes),
+            parse_success,
+            time.perf_counter() - started_at,
+        )
 
         if not parse_success:
             # No dejar archivos fallidos en la carpeta de documentos válidos.
@@ -1285,7 +1225,6 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
         return {
             "status": "processed",
             "duplicate": False,
-            "kind": "excel",
             "stored": True,
             "parsed": True,
             "mongo_saved": True,
@@ -1493,16 +1432,6 @@ def _process_question_task(task_id: str, question: str, model: str = None):
                 resultado_neo4j,
                 question
             )
-
-            # Los PDFs cargados en el chat aportan fragmentos adicionales que
-            # pueden responder preguntas que no existen en el grafo médico.
-            try:
-                pdf_context = build_pdf_context(get_db(), question)
-            except Exception:
-                logging.exception("No se pudo construir el contexto de documentos PDF.")
-                pdf_context = ""
-            if pdf_context:
-                contexto = f"{contexto}\n\n{pdf_context}"
 
             # =====================================================
             # 3. Construir prompt médico

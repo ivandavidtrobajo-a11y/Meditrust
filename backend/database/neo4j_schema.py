@@ -31,6 +31,13 @@ def create_constraints():
         CREATE CONSTRAINT documento_nombre IF NOT EXISTS
         FOR (d:Documento)
         REQUIRE d.nombre IS UNIQUE
+        """,
+
+        # Acelera el MERGE de registros durante la importación de Excel.
+        """
+        CREATE INDEX registro_lookup IF NOT EXISTS
+        FOR (r:Registro)
+        ON (r.policlinico, r.cmf, r.concepto, r.valor)
         """
     ]
 

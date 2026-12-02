@@ -310,13 +310,13 @@ const handleStopIA = async () => {
     if (!file) return;
     inputElement.value = "";
 
-    if (!/\.(pdf|xls|xlsx)$/i.test(file.name)) {
+    if (!/\.(xls|xlsx)$/i.test(file.name)) {
       setUploadFileName(file.name);
       setUploadProgress(0);
       setUploadStatus("error");
-      setUploadMessage("Formato no admitido. Sube un PDF (.pdf) o un Excel (.xls, .xlsx).");
+      setUploadMessage("Formato no admitido. Sube un archivo Excel .xls o .xlsx.");
       setMessages((prev) => [...prev, {
-        text: `No se subió ${file.name}: solo se admiten archivos PDF o Excel.`,
+        text: `No se subió ${file.name}: solo se admiten archivos Excel .xls o .xlsx.`,
         sender: "system",
       }]);
       return;
@@ -384,7 +384,7 @@ const handleStopIA = async () => {
       setUploadProgress(percentage);
       if (percentage >= 100) {
         setUploadStatus("processing");
-        setUploadMessage("Archivo enviado. El servidor está procesándolo...");
+        setUploadMessage("Archivo recibido. El servidor está importando el Excel en MongoDB y Neo4j; esto puede tardar unos segundos.");
       }
     };
 
@@ -648,13 +648,11 @@ const handleStopIA = async () => {
                 disabled={isUploading}
                 startIcon={<Icon>upload_file</Icon>}
               >
-                {isUploading
-                  ? (uploadStatus === "processing" ? "Procesando archivo..." : "Subiendo archivo...")
-                  : "Subir PDF o Excel"}
+                {isUploading ? "Subiendo Excel..." : "Subir consultas (Excel)"}
                 <input
                   hidden
                   type="file"
-                  accept=".pdf,.xls,.xlsx"
+                  accept=".xls,.xlsx"
                   onChange={handleFileUpload}
                   disabled={isUploading}
                 />
@@ -678,7 +676,7 @@ const handleStopIA = async () => {
                   </MDTypography>
                   <MDTypography variant="caption" sx={{ whiteSpace: "nowrap", color: uploadStatus === "error" ? "error.main" : "text.secondary" }}>
                     {uploadStatus === "uploading" && `Subiendo · ${uploadProgress}%`}
-                    {uploadStatus === "processing" && "Enviado · el servidor está procesando"}
+                    {uploadStatus === "processing" && "Importando en el servidor"}
                     {uploadStatus === "success" && "Importado · 100%"}
                     {uploadStatus === "duplicate" && "Ya existía · 100%"}
                     {uploadStatus === "error" && `No confirmado · ${uploadProgress}%`}

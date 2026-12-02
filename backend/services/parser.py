@@ -1,8 +1,15 @@
 import os
+import logging
+import time
+
 import pandas as pd
 
 from database.datasets_db import save_dataset
 from database.neo4j import neo4j_connection
+
+
+class ExcelParseError(Exception):
+    """El archivo llegó al servidor pero no tiene la estructura esperada."""
 
 
 def _limpiar_texto(valor):
@@ -129,24 +136,31 @@ def _buscar_polyclinico(df, fila_actual, policlinico_actual):
 
 
 def parse_and_insert_consolidado(file_path, documento_nombre=None, sha256=None):
+    started_at = time.perf_counter()
     try:
         # ---------------------------------------------------------
         # 1. Leer Excel
         # ---------------------------------------------------------
 
+        extension = os.path.splitext(file_path)[1].lower()
+        # xlrd solo lee el formato binario .xls; los .xlsx necesitan openpyxl.
+        engine = "xlrd" if extension == ".xls" else "openpyxl"
+
         df = pd.read_excel(
             file_path,
             header=None,
-            engine="xlrd"
+            engine=engine
         )
 
         if df.empty:
-            print("El Excel está vacío.")
-            return False
+            raise ExcelParseError("El Excel está vacío o no contiene hojas con datos.")
 
-        print(
-            f"Excel leído correctamente: "
-            f"{df.shape[0]} filas x {df.shape[1]} columnas"
+        logging.info(
+            "Excel leído | archivo=%s | motor=%s | filas=%d | columnas=%d",
+            documento_nombre or os.path.basename(file_path),
+            engine,
+            df.shape[0],
+            df.shape[1],
         )
 
         # ---------------------------------------------------------
@@ -162,8 +176,9 @@ def parse_and_insert_consolidado(file_path, documento_nombre=None, sha256=None):
                 bloques.append(fila)
 
         if not bloques:
-            print("No se encontró ninguna fila 'CONCEPTOS'.")
-            return False
+            raise ExcelParseError(
+                "No se encontró la fila 'CONCEPTOS'. Verifica que el archivo sea el consolidado esperado."
+            )
 
         print(f"Bloques CONCEPTOS encontrados: {len(bloques)}")
 
@@ -313,8 +328,9 @@ def parse_and_insert_consolidado(file_path, documento_nombre=None, sha256=None):
         # ---------------------------------------------------------
 
         if not conceptos:
-            print("No se pudieron extraer conceptos del Excel.")
-            return False
+            raise ExcelParseError(
+                "No se pudieron extraer conceptos del Excel. Revisa que las columnas CMF y la fila CONCEPTOS estén presentes."
+            )
 
         # Obtener todos los CMF realmente encontrados.
         cmfs_encontrados = set()
@@ -357,12 +373,18 @@ def parse_and_insert_consolidado(file_path, documento_nombre=None, sha256=None):
 
         save_dataset(doc, sha256=sha256)
 
-        print("Dataset guardado correctamente en MongoDB.")
+        logging.info(
+            "Dataset guardado en MongoDB | archivo=%s | conceptos=%d | cmfs=%d",
+            doc["filename"],
+            len(conceptos),
+            len(cmfs),
+        )
 
         # ---------------------------------------------------------
         # 8. Guardar Neo4j
         # ---------------------------------------------------------
 
+        neo4j_started_at = time.perf_counter()
         neo4j_connection.insert_medical_graph(
             policlinico=doc["policlinico"],
             cmfs=doc["cmfs"],
@@ -371,17 +393,29 @@ def parse_and_insert_consolidado(file_path, documento_nombre=None, sha256=None):
             sha256=sha256,
         )
 
-        print("Grafo médico guardado correctamente en Neo4j.")
+        logging.info(
+            "Grafo médico guardado en Neo4j | archivo=%s | duracion=%.2fs | total=%.2fs",
+            doc["filename"],
+            time.perf_counter() - neo4j_started_at,
+            time.perf_counter() - started_at,
+        )
 
         return True
 
+    except ExcelParseError as e:
+        logging.warning(
+            "Excel rechazado | archivo=%s | motivo=%s",
+            documento_nombre or os.path.basename(file_path),
+            e,
+        )
+        raise
     except Exception as e:
-        import traceback
-
-        print("========== ERROR PARSEANDO EXCEL ==========")
-        print(f"Tipo de error: {type(e).__name__}")
-        print(f"Mensaje: {e}")
-        traceback.print_exc()
-        print("===========================================")
-
-        return False
+        logging.exception(
+            "Error parseando el Excel %s (%s): %s",
+            documento_nombre or os.path.basename(file_path),
+            type(e).__name__,
+            e,
+        )
+        raise ExcelParseError(
+            "No se pudo leer el Excel. Verifica que no esté dañado y que sea un archivo .xls o .xlsx válido."
+        ) from e
