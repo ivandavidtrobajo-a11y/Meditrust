@@ -45,7 +45,7 @@ function BasicLayout({ image, children }) {
           </MDBox>
         </MDBox>
 
-        <MDBox px={2} py={1}>
+        <MDBox px={2} py={1} sx={{ "& footer": { textShadow: "0 1px 4px rgba(7, 59, 82, 0.65)" } }}>
           <Footer light />
         </MDBox>
       </MDBox>

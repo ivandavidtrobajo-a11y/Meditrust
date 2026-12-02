@@ -107,14 +107,26 @@ function Login() {
         }}
       >
         <MDBox px={3} pt={4} pb={2} textAlign="center">
-          <MDTypography variant="h4" fontWeight="bold" color="text">
+          <MDTypography variant="h4" fontWeight="bold" sx={{ color: "#0B4F6C" }}>
             Iniciar sesión
           </MDTypography>
-          <MDTypography variant="body2" color="text" opacity={0.7} mt={0.5}>
+          <MDTypography variant="body2" sx={{ color: "#3A6B80", mt: 0.5 }}>
             Accede a tu cuenta de Meditrust
           </MDTypography>
         </MDBox>
-        <MDBox pt={1} pb={3} px={3}>
+        <MDBox
+          pt={1}
+          pb={3}
+          px={3}
+          sx={{
+            "& .MuiInputLabel-root": { color: "#3A6B80" },
+            "& .MuiInputLabel-root.Mui-focused": { color: "#0E7490" },
+            "& .MuiInputBase-input": { color: "#0B3B4D" },
+            "& .MuiInput-underline:before": { borderBottomColor: "rgba(11, 79, 108, 0.35)" },
+            "& .MuiInput-underline:hover:before": { borderBottomColor: "#0E7490" },
+            "& .MuiInput-underline:after": { borderBottomColor: "#0E7490" },
+          }}
+        >
           <MDBox component="form" role="form" method="POST" onSubmit={submitHandler}>
             <MDBox mb={2}>
               <MDInput
@@ -143,9 +155,8 @@ function Login() {
               <MDTypography
                 variant="button"
                 fontWeight="regular"
-                color="text"
                 onClick={handleSetRememberMe}
-                sx={{ cursor: "pointer", userSelect: "none", ml: -1 }}
+                sx={{ cursor: "pointer", userSelect: "none", ml: -1, color: "#315F73" }}
               >
                 &nbsp;&nbsp;Recordarme
               </MDTypography>
@@ -156,35 +167,33 @@ function Login() {
               </MDButton>
             </MDBox>
             {credentialsErros && (
-              <MDTypography variant="caption" color="error" fontWeight="light">
+              <MDTypography variant="caption" fontWeight="light" sx={{ color: "#B42318" }}>
                 {credentialsErros}
               </MDTypography>
             )}
             <MDBox mt={3} mb={1} textAlign="center">
-              <MDTypography variant="button" color="text">
+              <MDTypography variant="button" sx={{ color: "#315F73" }}>
                 ¿Olvidaste tu contraseña?{" "}
                 <MDTypography
                   component={Link}
                   to="/auth/forgot-password"
                   variant="button"
-                  color="info"
                   fontWeight="medium"
-                  textGradient
+                  sx={{ color: "#0E7490" }}
                 >
                   Restablécela aquí
                 </MDTypography>
               </MDTypography>
             </MDBox>
             <MDBox mb={1} textAlign="center">
-              <MDTypography variant="button" color="text">
+              <MDTypography variant="button" sx={{ color: "#315F73" }}>
                 ¿No tienes cuenta?{" "}
                 <MDTypography
                   component={Link}
                   to="/auth/register"
                   variant="button"
-                  color="info"
                   fontWeight="medium"
-                  textGradient
+                  sx={{ color: "#0E7490" }}
                 >
                   Regístrate
                 </MDTypography>

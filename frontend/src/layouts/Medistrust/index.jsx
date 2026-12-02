@@ -310,6 +310,18 @@ const handleStopIA = async () => {
     if (!file) return;
     inputElement.value = "";
 
+    if (!/\.(pdf|xls|xlsx)$/i.test(file.name)) {
+      setUploadFileName(file.name);
+      setUploadProgress(0);
+      setUploadStatus("error");
+      setUploadMessage("Formato no admitido. Sube un PDF (.pdf) o un Excel (.xls, .xlsx).");
+      setMessages((prev) => [...prev, {
+        text: `No se subió ${file.name}: solo se admiten archivos PDF o Excel.`,
+        sender: "system",
+      }]);
+      return;
+    }
+
     if (isUploadingRef.current) return;
     isUploadingRef.current = true;
 
@@ -636,11 +648,13 @@ const handleStopIA = async () => {
                 disabled={isUploading}
                 startIcon={<Icon>upload_file</Icon>}
               >
-                {isUploading ? "Subiendo Excel..." : "Subir consultas (Excel)"}
+                {isUploading
+                  ? (uploadStatus === "processing" ? "Procesando archivo..." : "Subiendo archivo...")
+                  : "Subir PDF o Excel"}
                 <input
                   hidden
                   type="file"
-                  accept=".xls,.xlsx"
+                  accept=".pdf,.xls,.xlsx"
                   onChange={handleFileUpload}
                   disabled={isUploading}
                 />
@@ -664,15 +678,15 @@ const handleStopIA = async () => {
                   </MDTypography>
                   <MDTypography variant="caption" sx={{ whiteSpace: "nowrap", color: uploadStatus === "error" ? "error.main" : "text.secondary" }}>
                     {uploadStatus === "uploading" && `Subiendo · ${uploadProgress}%`}
-                    {uploadStatus === "processing" && "Enviado · esperando servidor"}
+                    {uploadStatus === "processing" && "Enviado · el servidor está procesando"}
                     {uploadStatus === "success" && "Importado · 100%"}
                     {uploadStatus === "duplicate" && "Ya existía · 100%"}
                     {uploadStatus === "error" && `No confirmado · ${uploadProgress}%`}
                   </MDTypography>
                 </MDBox>
                 <LinearProgress
-                  variant="determinate"
-                  value={uploadProgress}
+                  variant={uploadStatus === "processing" ? "indeterminate" : "determinate"}
+                  value={uploadStatus === "processing" ? undefined : uploadProgress}
                   color={uploadStatus === "error" ? "error" : "info"}
                   sx={{ height: 5, borderRadius: 4 }}
                 />

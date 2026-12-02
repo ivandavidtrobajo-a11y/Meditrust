@@ -15,7 +15,6 @@ import ExpandMoreOutlinedIcon from "@mui/icons-material/ExpandMoreOutlined";
 import MedicalServicesOutlinedIcon from "@mui/icons-material/MedicalServicesOutlined";
 import useMediaQuery from "@mui/material/useMediaQuery";
 import CaptureTimeline, { formatDateTime, getAnalysisStatus } from "components/CaptureTimeline";
-import CaptureReadings from "components/CaptureReadings";
 import ImageZoomDialog from "components/ImageZoomDialog";
 import CaptureAnalysisPanel from "layouts/doctor-dashboard/CaptureAnalysisPanel";
 import PageHeader from "components/PageHeader";
@@ -485,19 +484,6 @@ export default function DoctorDashboard() {
                       ? "Cargando imagen..."
                       : "Ver imagen original"}
                   </Button>
-                )}
-              </Box>
-
-              <Box>
-                <Typography variant="subtitle2" fontWeight={700} mb={1}>
-                  Mediciones extraídas
-                </Typography>
-                {selectedCapture.analysis?.readings ? (
-                  <CaptureReadings readings={selectedCapture.analysis.readings} />
-                ) : (
-                  <Typography variant="body2" color="text.secondary">
-                    Todavía no hay mediciones disponibles para esta captura.
-                  </Typography>
                 )}
               </Box>
 

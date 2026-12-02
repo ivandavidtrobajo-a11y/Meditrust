@@ -94,6 +94,7 @@ const headCellSx = {
 const bodyCellSx = {
   fontSize: "0.95rem",
   py: 2,
+  verticalAlign: "top",
   borderBottom: "1px solid",
   borderColor: "divider",
 };
@@ -353,41 +354,42 @@ export default function UserManagement() {
               emptyState
             ) : (
               <>
-                <Box sx={{ display: { xs: "none", md: "block" } }}>
-                  <TableContainer sx={{ overflowX: "auto" }}>
-                    <Table sx={{ width: "100%", minWidth: 940 }}>
+                <Box sx={{ display: { xs: "none", lg: "block" } }}>
+                  <TableContainer>
+                    <Table sx={{ width: "100%", tableLayout: "fixed" }}>
                       <TableHead>
                         <TableRow>
-                          <TableCell sx={headCellSx}>Usuario</TableCell>
-                          <TableCell sx={headCellSx}>Rol</TableCell>
-                          <TableCell sx={headCellSx}>Vínculos</TableCell>
-                          <TableCell sx={headCellSx}>Estado</TableCell>
-                          <TableCell sx={headCellSx}>Registro</TableCell>
-                          <TableCell sx={{ ...headCellSx, textAlign: "right" }}>Acciones</TableCell>
+                          <TableCell sx={{ ...headCellSx, width: "32%" }}>Cuenta</TableCell>
+                          <TableCell sx={{ ...headCellSx, width: "36%" }}>Vínculos</TableCell>
+                          <TableCell sx={{ ...headCellSx, width: "12%" }}>Estado</TableCell>
+                          <TableCell sx={{ ...headCellSx, width: "20%", textAlign: "right" }}>Acciones</TableCell>
                         </TableRow>
                       </TableHead>
                       <TableBody>
                         {users.map((user) => (
                           <TableRow key={user.id} hover>
                             <TableCell sx={bodyCellSx}>
-                              <Stack direction="row" spacing={1.5} alignItems="center" minWidth={0}>
+                              <Stack direction="row" spacing={1.5} alignItems="flex-start" minWidth={0}>
                                 <Avatar sx={{ width: 38, height: 38, bgcolor: "primary.main", fontSize: 15, fontWeight: 700 }}>
                                   {(user.name || user.email || "?").charAt(0).toUpperCase()}
                                 </Avatar>
-                                <Box minWidth={0}>
+                                <Box minWidth={0} flex={1}>
                                   <Typography variant="body1" fontWeight={700} noWrap>
                                     {user.name || "Sin nombre"}
                                   </Typography>
                                   <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>
                                     {user.email || "Sin correo"}
                                   </Typography>
+                                  <Stack direction="row" spacing={0.75} alignItems="center" mt={0.75} flexWrap="wrap" useFlexGap>
+                                    <Chip size="small" label={roleLabel(user.role)} color={roleColor(user.role)} />
+                                    <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: "nowrap" }}>
+                                      Registro: {formatDate(user.createdAt)}
+                                    </Typography>
+                                  </Stack>
                                 </Box>
                               </Stack>
                             </TableCell>
-                            <TableCell sx={bodyCellSx}>
-                              <Chip size="small" label={roleLabel(user.role)} color={roleColor(user.role)} />
-                            </TableCell>
-                            <TableCell sx={{ ...bodyCellSx, minWidth: 220, maxWidth: 360 }}>
+                            <TableCell sx={{ ...bodyCellSx, pr: 2 }}>
                               <Relationships links={user.relationships} />
                             </TableCell>
                             <TableCell sx={bodyCellSx}>
@@ -398,9 +400,6 @@ export default function UserManagement() {
                                 variant={user.isActive ? "filled" : "outlined"}
                               />
                             </TableCell>
-                            <TableCell sx={{ ...bodyCellSx, whiteSpace: "nowrap", color: "text.secondary" }}>
-                              {formatDate(user.createdAt)}
-                            </TableCell>
                             <TableCell align="right" sx={bodyCellSx}>{renderActions(user)}</TableCell>
                           </TableRow>
                         ))}
@@ -409,7 +408,7 @@ export default function UserManagement() {
                   </TableContainer>
                 </Box>
 
-                <Stack spacing={1.5} sx={{ display: { xs: "flex", md: "none" } }}>
+                <Stack spacing={1.5} sx={{ display: { xs: "flex", lg: "none" } }}>
                   {users.map((user) => (
                     <Card key={user.id} variant="outlined" sx={{ borderRadius: 3 }}>
                       <CardContent sx={{ p: 2, "&:last-child": { pb: 2 } }}>
