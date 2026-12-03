@@ -1,10 +1,13 @@
-import { useState, useEffect, useContext } from "react";
+import { useCallback, useState, useEffect, useContext } from "react";
 import { useLocation, Link, useNavigate } from "react-router-dom";
 import PropTypes from "prop-types";
 import AppBar from "@mui/material/AppBar";
 import Toolbar from "@mui/material/Toolbar";
 import IconButton from "@mui/material/IconButton";
+import Badge from "@mui/material/Badge";
 import Menu from "@mui/material/Menu";
+import MenuItem from "@mui/material/MenuItem";
+import Divider from "@mui/material/Divider";
 import Icon from "@mui/material/Icon";
 import MDBox from "components/MDBox";
 import MDInput from "components/MDInput";
@@ -12,6 +15,7 @@ import MDTypography from "components/MDTypography";
 import Breadcrumbs from "examples/Breadcrumbs";
 import NotificationItem from "examples/Items/NotificationItem";
 import AuthService from "services/auth-service";
+import { fetchIncidentNotifications, markIncidentNotificationsRead } from "services/incident-service";
 import brandWhite from "assets/images/logo-ct.png";
 import brandDark from "assets/images/logo-ct-dark.png";
 import {
@@ -23,14 +27,25 @@ import {
 import MDButton from "components/MDButton";
 import { AuthContext } from "context";
 
+const formatNotificationDate = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("es-ES", { dateStyle: "short", timeStyle: "short" });
+};
+
 function DashboardNavbar({ absolute, light, isMini }) {
   const authContext = useContext(AuthContext);
   const [navbarType, setNavbarType] = useState("static");
   const [controller, dispatch] = useMaterialUIController();
   const { miniSidenav, transparentNavbar, fixedNavbar, openConfigurator, darkMode } = controller;
   const [openMenu, setOpenMenu] = useState(null);
+  const [notifications, setNotifications] = useState([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
   const route = useLocation().pathname.split("/").slice(1);
   const navigate = useNavigate();
+  const isAdmin = authContext?.user?.role === "admin";
 
   useEffect(() => {
     setNavbarType(fixedNavbar ? "sticky" : "static");
@@ -47,6 +62,61 @@ function DashboardNavbar({ absolute, light, isMini }) {
   const handleOpenMenu = (event) => setOpenMenu(event.currentTarget);
   const handleCloseMenu = () => setOpenMenu(null);
 
+  const loadNotifications = useCallback(async () => {
+    if (!isAdmin) {
+      setNotifications([]);
+      setUnreadNotifications(0);
+      return;
+    }
+    setNotificationsLoading(true);
+    const result = await fetchIncidentNotifications({ limit: 12 });
+    setNotifications(result.notifications);
+    setUnreadNotifications(result.unread);
+    setNotificationsLoading(false);
+  }, [isAdmin]);
+
+  useEffect(() => {
+    loadNotifications();
+    if (!isAdmin) return undefined;
+    const timer = setInterval(loadNotifications, 30000);
+    const handleUpdated = () => loadNotifications();
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") loadNotifications();
+    };
+    window.addEventListener("meditrust:incidents-updated", handleUpdated);
+    window.addEventListener("meditrust:notifications-updated", handleUpdated);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("meditrust:incidents-updated", handleUpdated);
+      window.removeEventListener("meditrust:notifications-updated", handleUpdated);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [isAdmin, loadNotifications]);
+
+  const handleNotificationClick = async (notification) => {
+    handleCloseMenu();
+    if (!notification.read) {
+      const updated = await markIncidentNotificationsRead([notification.id]);
+      if (updated) {
+        setNotifications((previous) => previous.map((item) => (
+          item.id === notification.id ? { ...item, read: true } : item
+        )));
+        setUnreadNotifications((count) => Math.max(0, count - 1));
+      }
+    }
+    const status = notification.status === "resolved" ? "resolved" : "open";
+    navigate(`/incident-center?status=${status}`);
+  };
+
+  const handleMarkAllRead = async () => {
+    const updated = await markIncidentNotificationsRead([]);
+    if (updated) {
+      setNotifications((previous) => previous.map((item) => ({ ...item, read: true })));
+      setUnreadNotifications(0);
+    }
+  };
+
   const renderMenu = () => (
     <Menu
       anchorEl={openMenu}
@@ -55,10 +125,53 @@ function DashboardNavbar({ absolute, light, isMini }) {
       open={Boolean(openMenu)}
       onClose={handleCloseMenu}
       sx={{ mt: 2 }}
+      PaperProps={{ sx: { minWidth: 320, maxWidth: 390 } }}
     >
-      <NotificationItem icon={<Icon>email</Icon>} title="Check new messages" />
-      <NotificationItem icon={<Icon>podcasts</Icon>} title="Manage Podcast sessions" />
-      <NotificationItem icon={<Icon>shopping_cart</Icon>} title="Payment successfully completed" />
+      <MDBox px={2} py={1.25} display="flex" alignItems="center" justifyContent="space-between" gap={2}>
+        <MDTypography variant="button" fontWeight="bold">Notificaciones</MDTypography>
+        {unreadNotifications > 0 && (
+          <MDTypography
+            component="button"
+            type="button"
+            variant="caption"
+            color="info"
+            onClick={handleMarkAllRead}
+            sx={{ border: 0, background: "none", cursor: "pointer", p: 0 }}
+          >
+            Marcar leídas
+          </MDTypography>
+        )}
+      </MDBox>
+      <Divider />
+      {notificationsLoading && notifications.length === 0 ? (
+        <MDBox px={2} py={2}>
+          <MDTypography variant="caption" color="text">Cargando notificaciones...</MDTypography>
+        </MDBox>
+      ) : notifications.length === 0 ? (
+        <MDBox px={2} py={2}>
+          <MDTypography variant="caption" color="text">Sin notificaciones por ahora.</MDTypography>
+        </MDBox>
+      ) : (
+        notifications.map((notification) => (
+          <NotificationItem
+            key={notification.id}
+            icon={(
+              <Icon color={notification.type === "incident_resolved" ? "success" : "error"}>
+                {notification.type === "incident_resolved" ? "check_circle" : "report_problem"}
+              </Icon>
+            )}
+            title={notification.title}
+            description={notification.message}
+            dateTime={`${formatNotificationDate(notification.created_at)}${notification.read ? "" : " · Nueva"}`}
+            onClick={() => handleNotificationClick(notification)}
+            sx={{ backgroundColor: notification.read ? "transparent" : "action.hover" }}
+          />
+        ))
+      )}
+      <Divider />
+      <MenuItem onClick={() => { handleCloseMenu(); navigate("/incident-center"); }}>
+        <MDTypography variant="button" color="info">Abrir centro de incidencias</MDTypography>
+      </MenuItem>
     </Menu>
   );
 
@@ -175,7 +288,9 @@ function DashboardNavbar({ absolute, light, isMini }) {
                 onClick={handleOpenMenu}
                 aria-label="Notificaciones"
               >
-                <Icon sx={iconsStyle}>notifications</Icon>
+                <Badge badgeContent={unreadNotifications} color="error" max={99} overlap="circular">
+                  <Icon sx={iconsStyle}>notifications</Icon>
+                </Badge>
               </IconButton>
               {renderMenu()}
               <MDBox sx={{ display: { xs: "none", lg: "block" } }}>

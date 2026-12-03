@@ -69,7 +69,6 @@ export default function PatientCapture() {
   const [outboxBusy, setOutboxBusy] = useState(false);
   const syncingRef = useRef(false);
   const syncOutboxRef = useRef(null);
-  const checkRetryRequestsRef = useRef(null);
   const imageUrlsRef = useRef({});
 
   const canUpload = relationshipStatus === "active";
@@ -113,24 +112,19 @@ export default function PatientCapture() {
       await refreshOutbox();
       if (cancelled) return;
       await syncOutboxRef.current?.();
-      if (cancelled) return;
-      await checkRetryRequestsRef.current?.();
     };
     boot();
 
     const timer = setInterval(() => {
       syncOutboxRef.current?.();
-      checkRetryRequestsRef.current?.();
     }, 45000);
 
     const handleOnline = () => {
       syncOutboxRef.current?.();
-      checkRetryRequestsRef.current?.();
     };
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
         syncOutboxRef.current?.();
-        checkRetryRequestsRef.current?.();
       }
     };
 
@@ -246,13 +240,15 @@ export default function PatientCapture() {
   }, [patientId]);
 
   const reportOutboxFailure = async (item, result, attempts, retryable, retryAt) => {
+    const status = Number(result.status || 0);
     await reportIncident({
       plugin: "patient_capture",
       type: "upload_failed",
       error: {
         message: result.error || "No se pudo enviar el lote de imágenes.",
-        status: result.status || null,
-        code: result.status ? "http_error" : "network_error",
+        detail: result.body?.detail || result.error || "",
+        status: status || null,
+        code: status ? `http_${status}` : "network_error",
       },
       patient: { id: item.patient_id, name: item.patient_name || "" },
       context: {
@@ -356,41 +352,6 @@ export default function PatientCapture() {
     return synced;
   };
 
-  const checkRetryRequests = async () => {
-    if (!patientId) return;
-    try {
-      const items = await listOutboxItems(patientId);
-      if (!items.length) return;
-
-      const response = await authenticatedFetch(`${API_BASE}/patient/upload-sync/check`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ outbox_ids: items.map((item) => item.id) }),
-      });
-      if (!response.ok) return;
-      const body = await response.json().catch(() => ({}));
-      const requested = Array.isArray(body.requested_outbox_ids)
-        ? body.requested_outbox_ids
-        : [];
-      if (!requested.length) return;
-
-      for (const id of requested) {
-        if (items.some((item) => item.id === id && item.status === "blocked")) {
-          await updateOutboxItem(id, {
-            status: "pending",
-            next_retry_at: new Date().toISOString(),
-            blocked_reason: "",
-          }).catch(() => null);
-        }
-      }
-
-      setMessage("El equipo médico solicitó reintentar un envío. Sincronizando ahora...");
-      await syncOutbox({ force: true, ids: requested });
-    } catch {
-      // La comprobación es best-effort; el reintento periódico sigue activo.
-    }
-  };
-
   const removeOutboxItem = async (item) => {
     if (typeof window === "undefined") return;
     const confirmed = window.confirm(
@@ -406,7 +367,6 @@ export default function PatientCapture() {
   };
 
   syncOutboxRef.current = syncOutbox;
-  checkRetryRequestsRef.current = checkRetryRequests;
 
   const toggleImage = async (capture) => {
     const id = capture.gridfs_id;

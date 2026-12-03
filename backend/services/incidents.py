@@ -33,6 +33,7 @@ STATUS_LABELS = {
     "acknowledged": "En revisión",
     "resolved": "Resuelta",
 }
+NOTIFICATION_COLLECTION = "incident_notifications"
 MAX_ACTION_FILES = 5
 MAX_ACTION_FILE_BYTES = 8 * 1024 * 1024
 ALLOWED_IMAGE_FORMATS = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
@@ -141,6 +142,72 @@ def _event(action, actor=None, note="", details=None):
     }
 
 
+def _notification_document(
+    incident,
+    kind,
+    *,
+    title,
+    message,
+    automatic=False,
+    actor=None,
+    status=None,
+):
+    """Construye una notificación de administrador para una incidencia."""
+    incident = incident or {}
+    plugin = get_plugin(incident.get("plugin"))
+    patient = incident.get("patient") or {}
+    return {
+        "type": _str(kind, 60),
+        "incident_id": _str(incident.get("_id", incident.get("id", "")), 120),
+        "title": _str(title, 240),
+        "message": _str(message, 1500),
+        "plugin": _str(incident.get("plugin", ""), 80),
+        "plugin_label": plugin["label"] if plugin else _str(incident.get("plugin", ""), 80),
+        "incident_type": _str(incident.get("type", ""), 80),
+        "severity": _str(incident.get("severity", "medium"), 20),
+        "status": _str(status or incident.get("status", "open"), 20),
+        "patient": {
+            "id": _str(patient.get("id", ""), 120),
+            "name": _str(patient.get("name", ""), 160),
+        },
+        "automatic": bool(automatic),
+        "actor": _user_ref(actor or {}),
+        "read": False,
+        "created_at": _now(),
+    }
+
+
+def _record_notification(incident, kind, **kwargs):
+    document = _notification_document(incident, kind, **kwargs)
+    try:
+        get_db()[NOTIFICATION_COLLECTION].insert_one(document)
+    except Exception:
+        # La notificación es complementaria: nunca debe impedir que se
+        # registre o resuelva la incidencia.
+        logger.exception("No se pudo registrar la notificación de la incidencia %s", document.get("incident_id"))
+    return document
+
+
+def serialize_notification(document):
+    return {
+        "id": str(document.get("_id", "")),
+        "type": document.get("type", ""),
+        "incident_id": document.get("incident_id", ""),
+        "title": document.get("title", ""),
+        "message": document.get("message", ""),
+        "plugin": document.get("plugin", ""),
+        "plugin_label": document.get("plugin_label", ""),
+        "incident_type": document.get("incident_type", ""),
+        "severity": document.get("severity", "medium"),
+        "status": document.get("status", ""),
+        "patient": _json_safe(document.get("patient", {})),
+        "automatic": bool(document.get("automatic")),
+        "actor": _json_safe(document.get("actor", {})),
+        "read": bool(document.get("read")),
+        "created_at": _json_safe(document.get("created_at")),
+    }
+
+
 def create_incident(
     plugin_key,
     type_key,
@@ -191,8 +258,18 @@ def create_incident(
             else "",
             120,
         )
+        gridfs_id = _str(
+            context_data.get("gridfs_id", "")
+            if isinstance(context_data, dict)
+            else "",
+            120,
+        )
         if batch_id:
             dedupe_filter["context.client_upload_id"] = batch_id
+        elif gridfs_id:
+            # Cada imagen puede fallar por un motivo distinto; el archivo forma
+            # parte de la identidad de la incidencia de análisis.
+            dedupe_filter["context.gridfs_id"] = gridfs_id
         else:
             # Sin lote estable se mantiene la ventana temporal original.
             dedupe_filter["updated_at"] = {"$gte": cutoff}
@@ -273,6 +350,18 @@ def create_incident(
     }
     result = collection.insert_one(document)
     document["_id"] = result.inserted_id
+    _record_notification(
+        document,
+        "incident_created",
+        title=f"Nueva incidencia: {title_value}",
+        message=_str(
+            error_data.get("message", "") if isinstance(error_data, dict) else "",
+            1500,
+        ) or "Se registró una nueva incidencia que requiere revisión.",
+        automatic=False,
+        actor=user,
+        status="open",
+    )
     return serialize_incident(document)
 
 
@@ -304,6 +393,7 @@ def serialize_incident(document):
         "acknowledged_at": _json_safe(document.get("acknowledged_at")),
         "resolved_at": _json_safe(document.get("resolved_at")),
         "resolved_by": _json_safe(document.get("resolved_by", {})),
+        "resolved_automatically": bool(document.get("resolved_automatically")),
         "resolution_note": document.get("resolution_note", ""),
     }
 
@@ -387,10 +477,48 @@ def incident_summary():
     }
 
 
+def list_incident_notifications(*, limit=30, unread_only=False):
+    collection = get_db()[NOTIFICATION_COLLECTION]
+    filters = {"read": False} if unread_only else {}
+    total = collection.count_documents(filters)
+    documents = (
+        collection.find(filters)
+        .sort("created_at", -1)
+        .limit(min(max(1, int(limit)), 100))
+    )
+    unread = collection.count_documents({"read": False})
+    return {
+        "notifications": [serialize_notification(document) for document in documents],
+        "unread": unread,
+        "total": total,
+    }
+
+
+def mark_incident_notifications_read(ids=None):
+    collection = get_db()[NOTIFICATION_COLLECTION]
+    query = {"read": False}
+    if ids:
+        object_ids = []
+        for value in ids[:100]:
+            try:
+                object_ids.append(ObjectId(value))
+            except (InvalidId, TypeError):
+                continue
+        if not object_ids:
+            return 0
+        query = {"_id": {"$in": object_ids}}
+    result = collection.update_many(
+        query,
+        {"$set": {"read": True, "read_at": _now()}},
+    )
+    return int(getattr(result, "modified_count", 0))
+
+
 def update_incident_status(incident_id, status, actor, note=""):
     if status not in INCIDENT_STATUSES:
         raise IncidentActionError("Estado de incidencia no válido.")
     incident = _get_incident(incident_id)
+    previous_status = incident.get("status", "open")
     now = _now()
     updates = {
         "status": status,
@@ -408,7 +536,12 @@ def update_incident_status(incident_id, status, actor, note=""):
     elif status == "open":
         updates["reopened_at"] = now
         updates["reopened_by"] = _user_ref(actor)
-        updates["$unset"] = {"resolved_at": "", "resolved_by": "", "resolution_note": ""}
+        updates["$unset"] = {
+            "resolved_at": "",
+            "resolved_by": "",
+            "resolution_note": "",
+            "resolved_automatically": "",
+        }
 
     unset = updates.pop("$unset", None)
     operation = {
@@ -418,7 +551,20 @@ def update_incident_status(incident_id, status, actor, note=""):
     if unset:
         operation["$unset"] = unset
     get_db().incidents.update_one({"_id": incident["_id"]}, operation)
-    return serialize_incident(_get_incident(incident_id))
+    updated = _get_incident(incident_id)
+    if status == "resolved" and previous_status != "resolved":
+        actor_name = _str((actor or {}).get("name", ""), 160) or "el equipo administrador"
+        _record_notification(
+            updated,
+            "incident_resolved",
+            title=f"Incidencia resuelta: {updated.get('title', '')}",
+            message=_str(note, 1500)
+            or f"La incidencia fue marcada como resuelta por {actor_name}.",
+            automatic=False,
+            actor=actor,
+            status="resolved",
+        )
+    return serialize_incident(updated)
 
 
 def _validate_image_files(files):
@@ -479,35 +625,6 @@ def _mark_action(incident, actor, action_key, note="", details=None, context=Non
         )
     database.incidents.update_one({"_id": current["_id"]}, operation)
     return serialize_incident(_get_incident(str(current["_id"])))
-
-
-def _request_retry(incident, actor, note):
-    context = dict(incident.get("context") or {})
-    upload_id = _str(context.get("client_upload_id", ""), 120)
-    if not upload_id:
-        raise IncidentActionError(
-            "Esta incidencia no tiene un lote pendiente en el dispositivo de la paciente."
-        )
-    now = _now()
-    context["retry_requested_at"] = now.isoformat()
-    context["retry_requested_by"] = _user_ref(actor)
-    requests = list(context.get("retry_requests") or [])
-    requests.append(
-        {
-            "at": now.isoformat(),
-            "actor_id": _str(actor.get("_id", actor.get("id", "")), 120),
-            "note": _str(note, 500),
-        }
-    )
-    context["retry_requests"] = requests[-10:]
-    return _mark_action(
-        incident,
-        actor,
-        "request_retry",
-        note,
-        {"client_upload_id": upload_id},
-        context,
-    )
 
 
 def _manual_upload(incident, actor, files, note):
@@ -661,7 +778,6 @@ def _reprocess_analysis(incident, actor, note):
 
 ACTION_HANDLERS = {
     "patient_capture": {
-        "request_retry": _request_retry,
         "manual_upload": _manual_upload,
         "reprocess_analysis": _reprocess_analysis,
     }
@@ -722,6 +838,11 @@ def auto_resolve_upload_incidents(patient_id, client_upload_id, actor=None):
             }
         )
     )
+    system_actor = {
+        "id": "system",
+        "name": "Sincronización automática",
+        "role": "system",
+    }
     for incident in incidents:
         database.incidents.update_one(
             {"_id": incident["_id"]},
@@ -730,11 +851,7 @@ def auto_resolve_upload_incidents(patient_id, client_upload_id, actor=None):
                     "status": "resolved",
                     "updated_at": now,
                     "resolved_at": now,
-                    "resolved_by": {
-                        "id": "system",
-                        "name": "Sincronización automática",
-                        "role": "system",
-                    },
+                    "resolved_by": system_actor,
                     "resolved_automatically": True,
                     "resolution_note": (
                         "Sincronización automática completada: las imágenes pendientes "
@@ -756,5 +873,91 @@ def auto_resolve_upload_incidents(patient_id, client_upload_id, actor=None):
                     }
                 },
             },
+        )
+        resolved_document = dict(incident)
+        resolved_document["status"] = "resolved"
+        _record_notification(
+            resolved_document,
+            "incident_resolved",
+            title=f"Resuelta automáticamente: {incident.get('title', '')}",
+            message=(
+                "Las imágenes pendientes llegaron al servidor desde el dispositivo "
+                "de la paciente. No fue necesaria ninguna acción del administrador."
+            ),
+            automatic=True,
+            actor=system_actor,
+            status="resolved",
+        )
+    return len(incidents)
+
+
+def auto_resolve_analysis_incidents(patient_id, gridfs_id, actor=None):
+    """Cierra los fallos de análisis cuando la imagen vuelve a procesarse bien."""
+    file_id = _str(gridfs_id, 120)
+    if not file_id:
+        return 0
+
+    database = get_db()
+    now = _now()
+    incidents = list(
+        database.incidents.find(
+            {
+                "plugin": "patient_capture",
+                "type": "analysis_failed",
+                "patient.id": _str(patient_id, 120),
+                "context.gridfs_id": file_id,
+                "status": {"$in": ["open", "acknowledged"]},
+            }
+        )
+    )
+    system_actor = {
+        "id": "system",
+        "name": "Análisis automático",
+        "role": "system",
+    }
+    for incident in incidents:
+        database.incidents.update_one(
+            {"_id": incident["_id"]},
+            {
+                "$set": {
+                    "status": "resolved",
+                    "updated_at": now,
+                    "resolved_at": now,
+                    "resolved_by": system_actor,
+                    "resolved_automatically": True,
+                    "resolution_note": (
+                        "El análisis de la imagen se completó correctamente en un "
+                        "nuevo intento automático."
+                    ),
+                    "last_status_note": "Resuelta automáticamente al completarse el análisis.",
+                },
+                "$push": {
+                    "events": {
+                        "$each": [
+                            _event(
+                                "incident.auto_resolved",
+                                actor,
+                                "Análisis completado correctamente.",
+                                {"gridfs_id": file_id},
+                            )
+                        ],
+                        "$slice": -60,
+                    }
+                },
+            },
+        )
+        resolved_document = dict(incident)
+        resolved_document["status"] = "resolved"
+        _record_notification(
+            resolved_document,
+            "incident_resolved",
+            title=f"Análisis recuperado: {incident.get('title', '')}",
+            message=(
+                "El análisis de la imagen se completó correctamente en un nuevo "
+                "intento automático. No fue necesaria ninguna acción del administrador."
+            ),
+            automatic=True,
+            actor=system_actor,
+            status="resolved",
         )
     return len(incidents)

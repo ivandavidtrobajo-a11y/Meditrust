@@ -97,6 +97,114 @@ def serialize(v):
     if isinstance(v,list): return [serialize(x) for x in v]
     return v
 
+ANALYSIS_STAGE_LABELS={
+    "download":"lectura de la imagen",
+    "provider":"llamada al proveedor del modelo",
+    "parse":"interpretación de la respuesta del modelo",
+    "validate":"validación de la estructura de datos",
+    "classify":"clasificación clínica",
+}
+
+def _analysis_error_code(exc):
+    if isinstance(exc,requests.Timeout): return "provider_timeout"
+    if isinstance(exc,requests.ConnectionError): return "provider_connection_error"
+    if isinstance(exc,requests.HTTPError):
+        status=getattr(getattr(exc,"response",None),"status_code",None)
+        if status in (401,403): return "provider_auth_error"
+        if status==404: return "provider_model_not_found"
+        if status==429: return "provider_rate_limited"
+        if status and status>=500: return "provider_server_error"
+    if isinstance(exc,(ValueError,KeyError,TypeError)): return "model_invalid_response"
+    return "analysis_error"
+
+def _analysis_error_message(code):
+    return {
+        "provider_auth_error":"El proveedor del modelo rechazó la credencial configurada.",
+        "provider_model_not_found":"El proveedor no reconoce el modelo configurado.",
+        "provider_rate_limited":"El proveedor del modelo limitó temporalmente las solicitudes.",
+        "provider_server_error":"El proveedor del modelo devolvió un error interno.",
+        "provider_timeout":"El proveedor del modelo no respondió a tiempo.",
+        "provider_connection_error":"No se pudo conectar con el proveedor del modelo.",
+        "model_invalid_response":"El modelo respondió con datos que no se pudieron interpretar.",
+        "image_read_error":"No se pudo leer la imagen guardada en el servidor.",
+        "analysis_error":"El análisis de la imagen no se pudo completar.",
+    }.get(code,"El análisis de la imagen no se pudo completar.")
+
+def _analysis_error_detail(exc):
+    response=getattr(exc,"response",None)
+    if response is not None:
+        status=getattr(response,"status_code","sin estado")
+        text=str(getattr(response,"text","") or "").strip()
+        return ("HTTP "+str(status)+": "+(text or str(exc)))[:1500]
+    return (type(exc).__name__+": "+str(exc))[:1500]
+
+def _analysis_refs(db,job):
+    patient_id=str(job.get("patient_id") or "")
+    patient_name=""
+    try:
+        record=db["patient_capture_records"].find_one({
+            "patient_id":patient_id,
+            "gridfs_id":str(job.get("gridfs_id") or ""),
+        })
+        patient_name=str((record or {}).get("patient_name") or "")
+    except Exception:
+        logger.exception("No se pudo obtener el nombre de la paciente para la incidencia de análisis.")
+    user={"id":patient_id,"name":patient_name,"email":"","role":"embarazada"}
+    patient={"id":patient_id,"name":patient_name}
+    return user,patient
+
+def _report_analysis_incident(
+    db,
+    job,
+    *,
+    stage,
+    code,
+    message,
+    detail="",
+    status=None,
+    context=None,
+    run_id=None,
+    attempts=0,
+    max_attempts=0,
+    final=True,
+):
+    """Registra el fallo exacto del análisis en el centro de incidencias."""
+    try:
+        from services.incidents import create_incident
+        user,patient=_analysis_refs(db,job)
+        incident_context={
+            "phase":"analysis_"+str(stage),
+            "stage_label":ANALYSIS_STAGE_LABELS.get(stage,stage),
+            "provider":job.get("provider"),
+            "model":job.get("model"),
+            "gridfs_id":str(job.get("gridfs_id") or ""),
+            "filename":job.get("filename",""),
+            "run_id":str(run_id or ""),
+            "job_type":job.get("job_type","automatic"),
+            "requested_by":str(job.get("requested_by") or ""),
+            "attempts":int(attempts or 0),
+            "max_attempts":int(max_attempts or 0),
+            "final":bool(final),
+            "page":"capture-analysis",
+        }
+        incident_context.update(context or {})
+        create_incident(
+            "patient_capture",
+            "analysis_failed",
+            user,
+            error={
+                "message":message,
+                "detail":detail,
+                "code":code,
+                "status":status,
+            },
+            context=incident_context,
+            patient=patient,
+            source="backend-capture-analysis",
+        )
+    except Exception:
+        logger.exception("No se pudo registrar la incidencia del análisis de la captura %s",job.get("gridfs_id"))
+
 class CaptureAnalysisManager:
     def __init__(self):
         self.thread=None
@@ -146,6 +254,7 @@ class CaptureAnalysisManager:
         db.patient_capture_records.update_one(
             {"patient_id":job["patient_id"],"gridfs_id":job["gridfs_id"]},
             {"$set":{"analysis_status":"processing","analysis_updated_at":started}})
+        stage="download"; parsed={}; uncertainties=[]; raw={}
         try:
             bucket=GridFSBucket(db,bucket_name="patient_capture_images")
             stream=bucket.open_download_stream(ObjectId(job["gridfs_id"]))
@@ -153,25 +262,81 @@ class CaptureAnalysisManager:
                 image=stream.read()
                 mime=(stream.metadata or {}).get("content_type","image/jpeg")
             finally: stream.close()
+            stage="provider"
             content,raw=call_provider(job["provider"],job["model"],image,mime)
+            stage="parse"
             parsed=parse_json(content)
+            stage="validate"
             readings=parsed.get("readings",{})
             if not isinstance(readings,dict): raise ValueError("Estructura de mediciones inválida.")
             uncertainties=parsed.get("uncertainties",[])
             if not isinstance(uncertainties,list): uncertainties=[str(uncertainties)]
+            stage="classify"
             state,reasons=classify(readings,parsed.get("image_quality","partial"),uncertainties)
             finished=now()
             db.capture_analysis_runs.update_one({"_id":run_id},{"$set":{"status":"completed" if state!="analysis_failed" else "analysis_failed","raw_response":raw,"model_content":content,"resolved_model":raw.get("model") if isinstance(raw,dict) else None,"readings":readings,"image_quality":parsed.get("image_quality"),"uncertainties":uncertainties,"classification":state,"review_reasons":reasons,"finished_at":finished,"duration_ms":int((finished-started).total_seconds()*1000)}})
             db.patient_capture_records.update_one({"patient_id":job["patient_id"],"gridfs_id":job["gridfs_id"]},{"$set":{"analysis_status":state,"latest_run_id":str(run_id),"analysis_updated_at":finished}})
             db.capture_analysis_jobs.update_one({"_id":job["_id"]},{"$set":{"status":"completed" if state!="analysis_failed" else "failed","last_run_id":run_id,"updated_at":finished},"$unset":{"locked_at":""}})
+            if state!="analysis_failed":
+                try:
+                    from services.incidents import auto_resolve_analysis_incidents
+                    auto_resolve_analysis_incidents(job["patient_id"],job["gridfs_id"])
+                except Exception:
+                    logger.exception("No se pudieron cerrar las incidencias del análisis recuperado.")
+            else:
+                _report_analysis_incident(
+                    db,
+                    job,
+                    stage="classify",
+                    code="analysis_failed",
+                    message="El análisis de la imagen no se completó.",
+                    detail="; ".join(str(reason) for reason in reasons) or "El modelo no pudo interpretar la imagen.",
+                    context={
+                        "image_quality":parsed.get("image_quality"),
+                        "uncertainties":uncertainties,
+                    },
+                    run_id=run_id,
+                    attempts=int(job.get("attempts",0))+1,
+                    max_attempts=int(job.get("max_attempts",5)),
+                    final=True,
+                )
         except Exception as exc:
             logger.exception("Falló análisis de captura %s",job.get("gridfs_id"))
             attempts=int(job.get("attempts",0))+1; finished=now()
-            db.capture_analysis_runs.update_one({"_id":run_id},{"$set":{"status":"provider_error","error":str(exc)[:1500],"finished_at":finished}})
-            final=attempts>=int(job.get("max_attempts",5))
+            code=_analysis_error_code(exc)
+            if stage=="download" and code=="analysis_error":
+                code="image_read_error"
+            response=getattr(exc,"response",None)
+            response_status=getattr(response,"status_code",None)
+            permanent=code in {"provider_auth_error","provider_model_not_found","model_invalid_response"}
+            final=attempts>=int(job.get("max_attempts",5)) or permanent
+            detail=_analysis_error_detail(exc)
+            db.capture_analysis_runs.update_one({"_id":run_id},{"$set":{"status":"provider_error","error":detail,"error_code":code,"error_stage":stage,"finished_at":finished}})
             delay=min(3600,30*(2**(attempts-1)))
-            db.capture_analysis_jobs.update_one({"_id":job["_id"]},{"$set":{"status":"failed" if final else "retry","attempts":attempts,"last_error":str(exc)[:1500],"updated_at":finished,"next_attempt_at":finished+timedelta(seconds=delay)},"$unset":{"locked_at":""}})
+            job_update={"status":"failed" if final else "retry","attempts":attempts,"last_error":detail,"last_error_code":code,"last_error_stage":stage,"updated_at":finished}
+            next_retry_at=finished+timedelta(seconds=delay)
+            if not final:
+                job_update["next_attempt_at"]=next_retry_at
+            db.capture_analysis_jobs.update_one({"_id":job["_id"]},{"$set":job_update,"$unset":{"locked_at":""}})
             db.patient_capture_records.update_one({"patient_id":job["patient_id"],"gridfs_id":job["gridfs_id"]},{"$set":{"analysis_status":"analysis_failed" if final else "retrying","analysis_updated_at":finished}})
+            _report_analysis_incident(
+                db,
+                job,
+                stage=stage,
+                code=code,
+                message=_analysis_error_message(code),
+                detail=detail,
+                status=response_status,
+                context={
+                    "image_quality":parsed.get("image_quality"),
+                    "uncertainties":uncertainties,
+                    "next_retry_at":None if final else next_retry_at.isoformat(),
+                },
+                run_id=run_id,
+                attempts=attempts,
+                max_attempts=int(job.get("max_attempts",5)),
+                final=final,
+            )
     def history(self,patient_id,gridfs_id=None,include_raw=False):
         query={"patient_id":patient_id}
         if gridfs_id: query["gridfs_id"]=gridfs_id

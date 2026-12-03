@@ -6,7 +6,6 @@ import PropTypes from "prop-types";
 
 // @mui material components
 import MenuItem from "@mui/material/MenuItem";
-import Link from "@mui/material/Link";
 
 // Material Dashboard 2 React components
 import MDBox from "components/MDBox";
@@ -15,15 +14,27 @@ import MDTypography from "components/MDTypography";
 // custom styles for the NotificationItem
 import menuItem from "examples/Items/NotificationItem/styles";
 
-const NotificationItem = forwardRef(({ icon, title, ...rest }, ref) => (
-  <MenuItem {...rest} ref={ref} sx={(theme) => menuItem(theme)}>
-    <MDBox component={Link} py={0.5} display="flex" alignItems="center" lineHeight={1}>
-      <MDTypography variant="body1" color="secondary" lineHeight={0.75}>
+const NotificationItem = forwardRef(({ icon, title, description, dateTime, sx, ...rest }, ref) => (
+  <MenuItem {...rest} ref={ref} sx={[(theme) => menuItem(theme), sx].filter(Boolean)}>
+    <MDBox py={0.5} display="flex" alignItems="flex-start" lineHeight={1} width="100%">
+      <MDTypography variant="body1" color="secondary" lineHeight={0.75} sx={{ mt: 0.25 }}>
         {icon}
       </MDTypography>
-      <MDTypography variant="button" fontWeight="regular" sx={{ ml: 1 }}>
-        {title}
-      </MDTypography>
+      <MDBox sx={{ ml: 1, minWidth: 0 }}>
+        <MDTypography variant="button" fontWeight="regular" display="block">
+          {title}
+        </MDTypography>
+        {description && (
+          <MDTypography variant="caption" color="text" display="block" sx={{ mt: 0.25, whiteSpace: "normal" }}>
+            {description}
+          </MDTypography>
+        )}
+        {dateTime && (
+          <MDTypography variant="caption" color="text" display="block" sx={{ mt: 0.25 }}>
+            {dateTime}
+          </MDTypography>
+        )}
+      </MDBox>
     </MDBox>
   </MenuItem>
 ));
@@ -32,6 +43,14 @@ const NotificationItem = forwardRef(({ icon, title, ...rest }, ref) => (
 NotificationItem.propTypes = {
   icon: PropTypes.node.isRequired,
   title: PropTypes.string.isRequired,
+  description: PropTypes.string,
+  dateTime: PropTypes.string,
+  sx: PropTypes.oneOfType([PropTypes.object, PropTypes.func, PropTypes.array]),
+};
+
+NotificationItem.defaultProps = {
+  description: "",
+  dateTime: "",
 };
 
 export default NotificationItem;

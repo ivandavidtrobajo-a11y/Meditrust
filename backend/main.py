@@ -57,7 +57,9 @@ from services.incidents import (
     get_incident,
     incident_contains_file,
     incident_summary,
+    list_incident_notifications,
     list_incidents,
+    mark_incident_notifications_read,
     perform_incident_action,
     update_incident_status,
 )
@@ -149,11 +151,21 @@ def start_capture_analysis_worker():
             [("user.id", 1), ("created_at", -1)],
             [("updated_at", -1)],
             [("context.client_upload_id", 1)],
+            [("context.gridfs_id", 1)],
         ]:
             try:
                 database.incidents.create_index(keys)
             except Exception:
                 logging.exception("No se pudo crear un índice del centro de incidencias.")
+
+        for keys in [
+            [("read", 1), ("created_at", -1)],
+            [("incident_id", 1), ("type", 1)],
+        ]:
+            try:
+                database["incident_notifications"].create_index(keys)
+            except Exception:
+                logging.exception("No se pudo crear un índice de notificaciones de incidencias.")
 
         try:
             database["patient_capture_upload_batches"].create_index(
@@ -233,8 +245,8 @@ class IncidentStatusRequest(BaseModel):
     note: str = ""
 
 
-class UploadSyncCheckRequest(BaseModel):
-    outbox_ids: list[str] = Field(default_factory=list)
+class IncidentNotificationsReadRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list)
 
 
 class CaptureReanalysisRequest(BaseModel):
@@ -660,6 +672,26 @@ def admin_incident_plugins(current_user=Depends(get_current_user)):
 def admin_incident_summary(current_user=Depends(get_current_user)):
     require_admin(current_user)
     return incident_summary()
+
+
+@app.get("/admin/incidents/notifications")
+def admin_incident_notifications(
+    limit: int = 30,
+    unread_only: bool = False,
+    current_user=Depends(get_current_user),
+):
+    require_admin(current_user)
+    return list_incident_notifications(limit=limit, unread_only=unread_only)
+
+
+@app.post("/admin/incidents/notifications/read")
+def admin_mark_incident_notifications_read(
+    payload: IncidentNotificationsReadRequest,
+    current_user=Depends(get_current_user),
+):
+    require_admin(current_user)
+    updated = mark_incident_notifications_read(payload.ids)
+    return {"message": "Notificaciones actualizadas.", "updated": updated}
 
 
 @app.get("/admin/incidents")
@@ -1279,65 +1311,6 @@ async def upload_patient_captures(
         "captures": stored,
         "client_upload_id": client_upload_id,
         "newly_uploaded": newly_uploaded,
-    }
-
-
-@app.post("/patient/upload-sync/check")
-def check_upload_sync_requests(
-    request: UploadSyncCheckRequest,
-    current_user=Depends(get_current_user),
-):
-    """Devuelve los lotes para los que un administrador pidió un reintento.
-
-    La paciente solo recibe los identificadores que aún están en su bandeja de
-    salida. Así el panel puede forzar una sincronización sin pedirle archivos.
-    """
-    require_role(current_user, "embarazada")
-    user_id = str(current_user.get("_id", current_user.get("id", "")))
-    outbox_ids = {
-        str(value).strip()[:120]
-        for value in (request.outbox_ids or [])[:50]
-        if str(value).strip()
-    }
-
-    database = get_db()
-    now = datetime.now(timezone.utc)
-    incidents = database.incidents.find(
-        {
-            "plugin": "patient_capture",
-            "type": "upload_failed",
-            "user.id": user_id,
-            "status": {"$in": ["open", "acknowledged"]},
-            "context.client_upload_id": {"$exists": True, "$ne": ""},
-            "context.retry_requested_at": {"$exists": True, "$ne": None},
-        }
-    )
-    requested = []
-    for incident in incidents:
-        context = incident.get("context") or {}
-        upload_id = str(context.get("client_upload_id") or "").strip()
-        if not upload_id:
-            continue
-        if outbox_ids and upload_id not in outbox_ids:
-            continue
-        requested_at = str(context.get("retry_requested_at") or "")
-        delivered_at = str(context.get("retry_delivered_at") or "")
-        if delivered_at and delivered_at >= requested_at:
-            continue
-        database.incidents.update_one(
-            {"_id": incident["_id"]},
-            {
-                "$set": {
-                    "context.retry_delivered_at": now.isoformat(),
-                    "updated_at": now,
-                }
-            },
-        )
-        requested.append(upload_id)
-
-    return {
-        "requested_outbox_ids": requested,
-        "server_time": now.isoformat(),
     }
 
 

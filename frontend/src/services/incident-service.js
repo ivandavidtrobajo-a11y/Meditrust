@@ -96,6 +96,47 @@ export async function flushPendingIncidents() {
   return sent;
 }
 
+/**
+ * Notificaciones del centro de incidencias para administradores. Incluye los
+ * avisos de resolución automática generados cuando una imagen pendiente llega
+ * al servidor desde el dispositivo de la paciente.
+ */
+export async function fetchIncidentNotifications({ limit = 20, unreadOnly = false } = {}) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (unreadOnly) params.set("unread_only", "true");
+  try {
+    const response = await authenticatedFetch(
+      `${API_BASE}/admin/incidents/notifications?${params.toString()}`
+    );
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      return { notifications: [], unread: 0, error: body.detail || `Error HTTP ${response.status}` };
+    }
+    return {
+      notifications: Array.isArray(body.notifications) ? body.notifications : [],
+      unread: Number(body.unread || 0),
+      error: "",
+    };
+  } catch (error) {
+    return { notifications: [], unread: 0, error: error?.message || "No se pudieron consultar las notificaciones." };
+  }
+}
+
+export async function markIncidentNotificationsRead(ids = []) {
+  try {
+    const response = await authenticatedFetch(`${API_BASE}/admin/incidents/notifications/read`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: Array.isArray(ids) ? ids : [] }),
+    });
+    if (!response.ok) return false;
+    window.dispatchEvent(new Event("meditrust:notifications-updated"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function describeFiles(files) {
   return (files || []).map((item) => {
     const file = item?.file || item;
