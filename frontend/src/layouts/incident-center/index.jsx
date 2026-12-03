@@ -298,13 +298,19 @@ export default function IncidentCenter() {
 
   const renderActionButton = (incident, action) => {
     const isFiles = action.kind === "files";
+    const isRetry = action.key === "request_retry";
+    const icon = isFiles
+      ? <CloudUploadOutlinedIcon />
+      : isRetry
+        ? <ReplayOutlinedIcon />
+        : <RefreshOutlinedIcon />;
     return (
       <Button
         key={action.key}
         size="small"
         variant="outlined"
-        color={isFiles ? "primary" : "info"}
-        startIcon={isFiles ? <CloudUploadOutlinedIcon /> : <ReplayOutlinedIcon />}
+        color={isFiles ? "warning" : isRetry ? "info" : "primary"}
+        startIcon={icon}
         disabled={busy}
         onClick={() => openAction(incident, action)}
       >
@@ -321,6 +327,32 @@ export default function IncidentCenter() {
     const events = Array.isArray(incident.events) ? incident.events : [];
     const errorInfo = incident.error || {};
     const actionList = Array.isArray(incident.actions) ? incident.actions : [];
+    const uploadId = String(incident.context?.client_upload_id || "");
+    const autoRetry = incident.context?.auto_retry !== false;
+    const totalCount = Number(incident.context?.total_count || files.length || 0);
+    const storedCount = Number(incident.context?.stored_count ?? storedFiles.length);
+    const pendingCount = Math.max(
+      0,
+      Number(incident.context?.pending_count ?? Math.max(0, totalCount - storedCount))
+    );
+    const retryRequestedAt = incident.context?.retry_requested_at || "";
+    const retryDeliveredAt = incident.context?.retry_delivered_at || "";
+    const isUploadIncident = incident.type === "upload_failed";
+    const pendingSync =
+      Boolean(uploadId) &&
+      isUploadIncident &&
+      incident.status !== "resolved" &&
+      (pendingCount > 0 || storedFiles.length === 0);
+    const retryPending =
+      Boolean(retryRequestedAt) &&
+      (!retryDeliveredAt || String(retryDeliveredAt) < String(retryRequestedAt));
+    const availableActions = actionList.filter((action) => {
+      if (action.key === "request_retry") {
+        return Boolean(uploadId) && (pendingCount > 0 || storedFiles.length === 0);
+      }
+      if (action.key === "reprocess_analysis") return storedFiles.length > 0;
+      return true;
+    });
 
     return (
       <Card
@@ -340,6 +372,15 @@ export default function IncidentCenter() {
                 <Chip size="small" variant="outlined" label={incident.type_label || incident.type} />
                 {Number(incident.occurrences || 1) > 1 && (
                   <Chip size="small" label={`${incident.occurrences} repeticiones`} />
+                )}
+                {pendingSync && (
+                  <Chip size="small" color="warning" label="Pendiente de sincronización automática" />
+                )}
+                {retryPending && (
+                  <Chip size="small" color="info" label="Reintento solicitado" />
+                )}
+                {isUploadIncident && !autoRetry && incident.status !== "resolved" && (
+                  <Chip size="small" color="error" variant="outlined" label="Reintento bloqueado" />
                 )}
               </Stack>
               <Typography variant="h6" sx={{ fontWeight: 700, wordBreak: "break-word" }}>
@@ -389,7 +430,7 @@ export default function IncidentCenter() {
                   Reabrir
                 </Button>
               )}
-              {incident.status !== "resolved" && actionList.map((action) => renderActionButton(incident, action))}
+              {incident.status !== "resolved" && availableActions.map((action) => renderActionButton(incident, action))}
             </Stack>
           </Stack>
 
@@ -463,6 +504,31 @@ export default function IncidentCenter() {
                 <DataRow label="Página" value={contextValue(incident.context?.page)} mono />
                 <DataRow label="Repeticiones" value={incident.occurrences || 1} />
                 <DataRow label="Guardadas" value={incident.context?.stored_count ?? "—"} />
+                {uploadId && <DataRow label="Lote" value={uploadId} mono />}
+                {isUploadIncident && (
+                  <DataRow
+                    label="Sincronización"
+                    value={autoRetry ? "Automática desde el dispositivo" : "Requiere intervención"}
+                  />
+                )}
+                {uploadId && (
+                  <DataRow
+                    label="Pendientes"
+                    value={`${pendingCount} de ${totalCount || pendingCount} archivo(s)`}
+                  />
+                )}
+                {uploadId && (
+                  <DataRow label="Intentos" value={incident.context?.attempts ?? 0} />
+                )}
+                {incident.context?.next_retry_at && (
+                  <DataRow label="Próximo intento" value={formatDateTime(incident.context.next_retry_at)} />
+                )}
+                {retryRequestedAt && (
+                  <DataRow label="Reintento solicitado" value={formatDateTime(retryRequestedAt)} />
+                )}
+                {retryDeliveredAt && (
+                  <DataRow label="Reintento entregado" value={formatDateTime(retryDeliveredAt)} />
+                )}
               </InfoPanel>
             </Grid>
 
@@ -470,7 +536,9 @@ export default function IncidentCenter() {
               <InfoPanel title="Archivos recuperados / guardados">
                 {storedFiles.length === 0 ? (
                   <Typography variant="body2" color="text.secondary">
-                    Aún no hay imágenes guardadas. Usa «Recargar imágenes» para subir los archivos originales.
+                    {uploadId
+                      ? "Las imágenes siguen en el dispositivo de la paciente. No necesitas subirlas: la aplicación las reenviará automáticamente. Usa «Solicitar reintento» para forzar el intento en cuanto abra la app."
+                      : "No se recibieron imágenes en el servidor. «Recargar imágenes» queda como último recurso para cuando el dispositivo perdió los archivos."}
                   </Typography>
                 ) : (
                   <Stack spacing={0.75}>
@@ -742,6 +810,21 @@ export default function IncidentCenter() {
             <Alert severity="info" sx={{ mb: 2 }}>
               Paciente: <strong>{actionState.incident.patient?.name || "Sin nombre"}</strong>
               {actionState.incident.patient?.id ? ` · ID ${actionState.incident.patient.id}` : ""}
+            </Alert>
+          )}
+
+          {actionState?.action?.key === "request_retry" && (
+            <Alert severity="info" sx={{ mb: 2 }}>
+              Se pedirá a la aplicación de la paciente que reintente este lote en cuanto abra la app.
+              No necesitas el archivo original: las imágenes siguen en su dispositivo.
+            </Alert>
+          )}
+
+          {actionState?.action?.key === "manual_upload" && (
+            <Alert severity="warning" sx={{ mb: 2 }}>
+              Último recurso: usa «Recargar imágenes» solo si el dispositivo perdió los archivos
+              (por ejemplo, borró los datos del navegador o cambió de teléfono). Para un fallo de
+              conexión, usa «Solicitar reintento».
             </Alert>
           )}
 

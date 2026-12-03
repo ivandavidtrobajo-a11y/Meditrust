@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 from starlette.concurrency import run_in_threadpool
 from gridfs import GridFSBucket
+from pymongo.errors import DuplicateKeyError
 from bson import ObjectId
 from bson.errors import InvalidId
 from PIL import Image, UnidentifiedImageError
@@ -51,6 +52,7 @@ from services.capture_analysis import manager as capture_analysis_manager
 from services.incident_plugins import list_plugins
 from services.incidents import (
     IncidentError,
+    auto_resolve_upload_incidents,
     create_incident,
     get_incident,
     incident_contains_file,
@@ -146,11 +148,30 @@ def start_capture_analysis_worker():
             [("plugin", 1), ("type", 1), ("status", 1)],
             [("user.id", 1), ("created_at", -1)],
             [("updated_at", -1)],
+            [("context.client_upload_id", 1)],
         ]:
             try:
                 database.incidents.create_index(keys)
             except Exception:
                 logging.exception("No se pudo crear un índice del centro de incidencias.")
+
+        try:
+            database["patient_capture_upload_batches"].create_index(
+                [("patient_id", 1), ("client_upload_id", 1)],
+                unique=True,
+                name="unique_capture_upload_batch",
+            )
+            database["patient_capture_records"].create_index(
+                [("patient_id", 1), ("client_upload_id", 1), ("file_index", 1)],
+                unique=True,
+                partialFilterExpression={
+                    "client_upload_id": {"$exists": True},
+                    "file_index": {"$exists": True},
+                },
+                name="unique_capture_batch_file",
+            )
+        except Exception:
+            logging.exception("No se pudieron crear los índices de lotes de captura.")
 
         # Índices únicos dispersos: los documentos históricos sin SHA-256 no se ven afectados.
         for collection, field, index_name in [
@@ -210,6 +231,10 @@ class IncidentReportRequest(BaseModel):
 class IncidentStatusRequest(BaseModel):
     status: str
     note: str = ""
+
+
+class UploadSyncCheckRequest(BaseModel):
+    outbox_ids: list[str] = Field(default_factory=list)
 
 
 class CaptureReanalysisRequest(BaseModel):
@@ -855,21 +880,56 @@ def health_check():
     return {"status": "ok", "service": "meditrust-api"}
 
 
+CAPTURE_UPLOAD_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,120}$")
+
+
+def _capture_public_payload(record):
+    uploaded_at = record.get("uploaded_at")
+    return {
+        "id": record.get("gridfs_id", ""),
+        "patient_id": record.get("patient_id", ""),
+        "filename": record.get("original_filename", ""),
+        "content_type": record.get("content_type", ""),
+        "size_bytes": int(record.get("size_bytes", 0) or 0),
+        "analysis_status": record.get("analysis_status", "queued"),
+        "uploaded_at": uploaded_at.isoformat() if isinstance(uploaded_at, datetime) else uploaded_at,
+    }
+
+
+def _capture_batch_captures(database, patient_id, client_upload_id):
+    records = database["patient_capture_records"].find(
+        {"patient_id": patient_id, "client_upload_id": client_upload_id}
+    ).sort("file_index", 1)
+    return [_capture_public_payload(record) for record in records]
+
+
 @app.post("/patient-captures/")
 async def upload_patient_captures(
     patient_id: str = Form(...),
     patient_name: str = Form(""),
     notes: str = Form(""),
+    client_upload_id: str = Form(""),
     files: list[UploadFile] = File(...),
     current_user=Depends(get_current_user),
 ):
-    """Guarda imágenes de prueba en MongoDB GridFS y metadatos asociados al paciente."""
+    """Guarda imágenes en GridFS de forma idempotente por lote.
+
+    `client_upload_id` identifica el lote creado por la bandeja de salida del
+    dispositivo. Si la respuesta se pierde, el reintento devuelve las capturas
+    ya guardadas y continúa solo con los archivos que falten.
+    """
     patient_id = patient_id.strip()
     require_role(current_user, "embarazada")
     if patient_id != str(current_user["_id"]):
         raise HTTPException(status_code=403, detail="El identificador debe corresponder a tu propia cuenta.")
     patient_name = str(current_user.get("name", ""))[:120]
     notes = notes.strip()[:1000]
+
+    client_upload_id = client_upload_id.strip()
+    if not client_upload_id:
+        client_upload_id = f"cap-{uuid.uuid4().hex}"
+    elif not CAPTURE_UPLOAD_ID_PATTERN.match(client_upload_id):
+        raise HTTPException(status_code=400, detail="El identificador del lote no es válido.")
 
     if not patient_id or len(patient_id) > 100:
         raise HTTPException(status_code=400, detail="El identificador del paciente es obligatorio y debe tener como máximo 100 caracteres.")
@@ -878,6 +938,40 @@ async def upload_patient_captures(
 
     database = get_db()
     require_active_patient_assignment(patient_id, database)
+    batches = database["patient_capture_upload_batches"]
+    records = database["patient_capture_records"]
+
+    existing_batch = batches.find_one(
+        {"patient_id": patient_id, "client_upload_id": client_upload_id}
+    )
+    if existing_batch and existing_batch.get("status") == "completed":
+        captures = _capture_batch_captures(database, patient_id, client_upload_id)
+        if len(captures) >= int(existing_batch.get("total_files") or len(captures)):
+            try:
+                auto_resolve_upload_incidents(patient_id, client_upload_id, current_user)
+            except Exception:
+                logging.exception("No se pudieron cerrar las incidencias del lote ya sincronizado.")
+            return {
+                "message": f"{len(captures)} imagen(es) ya estaban guardadas correctamente.",
+                "captures": captures,
+                "client_upload_id": client_upload_id,
+                "already_synced": True,
+            }
+        # El lote figuraba como completo, pero faltan registros: se repara.
+        batches.update_one(
+            {"_id": existing_batch["_id"]},
+            {"$set": {"status": "processing", "updated_at": datetime.now(timezone.utc)}},
+        )
+
+    existing_total = int(existing_batch.get("total_files") or 0) if existing_batch else 0
+    if existing_total and existing_total != len(files):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "El lote ya existe con un número distinto de imágenes. "
+                "No cambies la selección mientras haya un envío pendiente."
+            ),
+        )
 
     max_bytes = 8 * 1024 * 1024
     allowed_formats = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
@@ -912,19 +1006,96 @@ async def upload_patient_captures(
     # mientras se validaban los archivos.
     require_active_patient_assignment(patient_id, database)
     bucket = GridFSBucket(database, bucket_name="patient_capture_images")
-    records = database["patient_capture_records"]
     uploaded_at = datetime.now(timezone.utc)
     user_id = str(current_user.get("_id", current_user.get("id", "")))
+
+    if existing_batch:
+        attempt_number = int(existing_batch.get("attempts") or 0) + 1
+        batches.update_one(
+            {"_id": existing_batch["_id"]},
+            {
+                "$set": {
+                    "status": "processing",
+                    "updated_at": uploaded_at,
+                    "last_attempt_at": uploaded_at,
+                    "patient_name": patient_name,
+                    "notes": notes,
+                },
+                "$inc": {"attempts": 1},
+            },
+        )
+        batch_id = existing_batch["_id"]
+    else:
+        attempt_number = 1
+        batch = {
+            "patient_id": patient_id,
+            "client_upload_id": client_upload_id,
+            "patient_name": patient_name,
+            "notes": notes,
+            "status": "processing",
+            "total_files": len(validated),
+            "completed_files": 0,
+            "files": [],
+            "attempts": 1,
+            "last_error": None,
+            "created_at": uploaded_at,
+            "updated_at": uploaded_at,
+            "last_attempt_at": uploaded_at,
+        }
+        try:
+            result = batches.insert_one(batch)
+            batch_id = result.inserted_id
+        except DuplicateKeyError:
+            # Otra pestaña o solicitud creó el lote en paralelo.
+            existing_batch = batches.find_one(
+                {"patient_id": patient_id, "client_upload_id": client_upload_id}
+            )
+            if not existing_batch:
+                raise HTTPException(
+                    status_code=500,
+                    detail="No se pudo registrar el lote de imágenes. Inténtalo de nuevo.",
+                )
+            if int(existing_batch.get("total_files") or 0) != len(validated):
+                raise HTTPException(
+                    status_code=409,
+                    detail="El lote ya existe con un número distinto de imágenes.",
+                )
+            attempt_number = int(existing_batch.get("attempts") or 0) + 1
+            batches.update_one(
+                {"_id": existing_batch["_id"]},
+                {
+                    "$set": {"status": "processing", "updated_at": uploaded_at},
+                    "$inc": {"attempts": 1},
+                },
+            )
+            batch_id = existing_batch["_id"]
+
     stored = []
+    stored_by_index = {}
+    newly_uploaded = 0
 
     try:
-        for item in validated:
+        for index, item in enumerate(validated):
+            existing_record = records.find_one(
+                {
+                    "patient_id": patient_id,
+                    "client_upload_id": client_upload_id,
+                    "file_index": index,
+                }
+            )
+            if existing_record:
+                stored_by_index[index] = existing_record
+                stored.append(_capture_public_payload(existing_record))
+                continue
+
             storage_name = f"{uuid.uuid4().hex}_{item['filename']}"
             gridfs_id = bucket.upload_from_stream(
                 storage_name,
                 item["content"],
                 metadata={
                     "patient_id": patient_id,
+                    "client_upload_id": client_upload_id,
+                    "file_index": index,
                     "original_filename": item["filename"],
                     "content_type": item["content_type"],
                     "uploaded_by": user_id,
@@ -941,32 +1112,106 @@ async def upload_patient_captures(
                 "notes": notes,
                 "uploaded_by": user_id,
                 "uploaded_at": uploaded_at,
+                "client_upload_id": client_upload_id,
+                "file_index": index,
+                "upload_batch_id": str(batch_id),
             }
-            records.insert_one(record)
-            stored.append({
-                "id": str(gridfs_id),
-                "patient_id": patient_id,
-                "filename": item["filename"],
-                "content_type": item["content_type"],
-                "size_bytes": item["size"],
-                "analysis_status": "queued",
-                "uploaded_at": uploaded_at.isoformat(),
-            })
-            capture_analysis_manager.enqueue(patient_id, str(gridfs_id), item["filename"], actor_id=user_id)
+            try:
+                records.insert_one(record)
+            except DuplicateKeyError:
+                # Otra solicitud ya guardó este índice. Se descarta la copia
+                # recién subida y se reutiliza el registro existente.
+                try:
+                    bucket.delete(gridfs_id)
+                except Exception:
+                    logging.exception("No se pudo eliminar una copia duplicada de GridFS.")
+                existing_record = records.find_one(
+                    {
+                        "patient_id": patient_id,
+                        "client_upload_id": client_upload_id,
+                        "file_index": index,
+                    }
+                )
+                if not existing_record:
+                    raise
+                stored_by_index[index] = existing_record
+                stored.append(_capture_public_payload(existing_record))
+                continue
+
+            newly_uploaded += 1
+            stored_by_index[index] = record
+            stored.append(_capture_public_payload(record))
+            try:
+                capture_analysis_manager.enqueue(
+                    patient_id, str(gridfs_id), item["filename"], actor_id=user_id
+                )
+            except Exception:
+                # La imagen ya está a salvo. El análisis se puede reencolar
+                # después sin volver a pedir el archivo a la paciente.
+                logging.exception("No se pudo encolar el análisis de una captura.")
     except Exception as exc:
         logging.exception("Error guardando capturas de paciente")
+        pending_count = max(0, len(validated) - len(stored_by_index))
+        stored_files = []
+        files_state = []
+        for index, item in enumerate(validated):
+            record = stored_by_index.get(index)
+            files_state.append({
+                "file_index": index,
+                "filename": item["filename"],
+                "size_bytes": item["size"],
+                "content_type": item["content_type"],
+                "status": "stored" if record else "pending",
+                "gridfs_id": record.get("gridfs_id") if record else None,
+            })
+            if record:
+                record_uploaded_at = record.get("uploaded_at")
+                stored_files.append({
+                    "gridfs_id": record.get("gridfs_id", ""),
+                    "filename": record.get("original_filename", item["filename"]),
+                    "content_type": record.get("content_type", item["content_type"]),
+                    "size_bytes": record.get("size_bytes", item["size"]),
+                    "uploaded_at": (
+                        record_uploaded_at.isoformat()
+                        if isinstance(record_uploaded_at, datetime)
+                        else record_uploaded_at
+                    ),
+                })
+
+        try:
+            batches.update_one(
+                {"_id": batch_id},
+                {
+                    "$set": {
+                        "status": "failed",
+                        "updated_at": datetime.now(timezone.utc),
+                        "completed_files": len(stored_by_index),
+                        "files": files_state,
+                        "last_error": f"{type(exc).__name__}: {exc}"[:1500],
+                    }
+                },
+            )
+        except Exception:
+            logging.exception("No se pudo actualizar el estado del lote de captura.")
+
         try:
             create_incident(
                 "patient_capture",
                 "upload_failed",
                 current_user,
                 error={
-                    "message": "No se pudieron guardar todas las imágenes. Comprueba la conexión con MongoDB.",
+                    "message": (
+                        "No se pudieron guardar todas las imágenes en el servidor. "
+                        "La aplicación de la paciente las reintentará automáticamente."
+                    ),
                     "detail": f"{type(exc).__name__}: {exc}",
                     "status": 500,
                 },
                 context={
                     "phase": "server_storage",
+                    "client_upload_id": client_upload_id,
+                    "auto_retry": True,
+                    "attempts": attempt_number,
                     "notes": notes,
                     "files": [
                         {
@@ -976,17 +1221,9 @@ async def upload_patient_captures(
                         }
                         for item in validated
                     ],
-                    "stored_files": [
-                        {
-                            "gridfs_id": item["id"],
-                            "filename": item["filename"],
-                            "content_type": item["content_type"],
-                            "size_bytes": item["size_bytes"],
-                            "uploaded_at": item["uploaded_at"],
-                        }
-                        for item in stored
-                    ],
-                    "stored_count": len(stored),
+                    "stored_files": stored_files,
+                    "stored_count": len(stored_by_index),
+                    "pending_count": pending_count,
                     "total_count": len(validated),
                 },
                 patient={"id": patient_id, "name": patient_name},
@@ -994,9 +1231,114 @@ async def upload_patient_captures(
             )
         except Exception:
             logging.exception("No se pudo registrar la incidencia de la subida fallida.")
-        raise HTTPException(status_code=500, detail="No se pudieron guardar todas las imágenes. Comprueba la conexión con MongoDB.")
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "No se pudieron guardar todas las imágenes. "
+                "Quedaron en tu dispositivo y se reintentará el envío automáticamente."
+            ),
+        )
 
-    return {"message": f"{len(stored)} imagen(es) guardada(s) correctamente.", "captures": stored}
+    files_state = []
+    for index, item in enumerate(validated):
+        record = stored_by_index.get(index)
+        files_state.append({
+            "file_index": index,
+            "filename": item["filename"],
+            "size_bytes": item["size"],
+            "content_type": item["content_type"],
+            "status": "stored" if record else "pending",
+            "gridfs_id": record.get("gridfs_id") if record else None,
+        })
+
+    try:
+        batches.update_one(
+            {"_id": batch_id},
+            {
+                "$set": {
+                    "status": "completed",
+                    "updated_at": datetime.now(timezone.utc),
+                    "completed_at": datetime.now(timezone.utc),
+                    "completed_files": len(stored_by_index),
+                    "total_files": len(validated),
+                    "files": files_state,
+                    "last_error": None,
+                }
+            },
+        )
+    except Exception:
+        logging.exception("No se pudo marcar el lote de captura como completado.")
+
+    try:
+        auto_resolve_upload_incidents(patient_id, client_upload_id, current_user)
+    except Exception:
+        logging.exception("No se pudieron cerrar las incidencias del lote sincronizado.")
+
+    return {
+        "message": f"{len(stored)} imagen(es) guardada(s) correctamente.",
+        "captures": stored,
+        "client_upload_id": client_upload_id,
+        "newly_uploaded": newly_uploaded,
+    }
+
+
+@app.post("/patient/upload-sync/check")
+def check_upload_sync_requests(
+    request: UploadSyncCheckRequest,
+    current_user=Depends(get_current_user),
+):
+    """Devuelve los lotes para los que un administrador pidió un reintento.
+
+    La paciente solo recibe los identificadores que aún están en su bandeja de
+    salida. Así el panel puede forzar una sincronización sin pedirle archivos.
+    """
+    require_role(current_user, "embarazada")
+    user_id = str(current_user.get("_id", current_user.get("id", "")))
+    outbox_ids = {
+        str(value).strip()[:120]
+        for value in (request.outbox_ids or [])[:50]
+        if str(value).strip()
+    }
+
+    database = get_db()
+    now = datetime.now(timezone.utc)
+    incidents = database.incidents.find(
+        {
+            "plugin": "patient_capture",
+            "type": "upload_failed",
+            "user.id": user_id,
+            "status": {"$in": ["open", "acknowledged"]},
+            "context.client_upload_id": {"$exists": True, "$ne": ""},
+            "context.retry_requested_at": {"$exists": True, "$ne": None},
+        }
+    )
+    requested = []
+    for incident in incidents:
+        context = incident.get("context") or {}
+        upload_id = str(context.get("client_upload_id") or "").strip()
+        if not upload_id:
+            continue
+        if outbox_ids and upload_id not in outbox_ids:
+            continue
+        requested_at = str(context.get("retry_requested_at") or "")
+        delivered_at = str(context.get("retry_delivered_at") or "")
+        if delivered_at and delivered_at >= requested_at:
+            continue
+        database.incidents.update_one(
+            {"_id": incident["_id"]},
+            {
+                "$set": {
+                    "context.retry_delivered_at": now.isoformat(),
+                    "updated_at": now,
+                }
+            },
+        )
+        requested.append(upload_id)
+
+    return {
+        "requested_outbox_ids": requested,
+        "server_time": now.isoformat(),
+    }
 
 
 @app.get("/patient-captures/{patient_id}")

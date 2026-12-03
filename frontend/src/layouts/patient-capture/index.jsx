@@ -1,7 +1,17 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AuthContext } from "context";
 import { authenticatedFetch, getAuthToken } from "services/api-client";
-import { describeFiles, flushPendingIncidents, reportIncident } from "services/incident-service";
+import { describeFiles, discardPendingIncidentsForUpload, flushPendingIncidents, reportIncident } from "services/incident-service";
+import {
+  createOutboxItem,
+  deleteOutboxItem,
+  isRetryableFailure,
+  listOutboxItems,
+  nextRetryAt,
+  putOutboxItem,
+  updateOutboxItem,
+  uploadOutboxItem,
+} from "services/upload-outbox";
 import {
   Alert, Box, Card, CardContent, Chip, CircularProgress, Dialog, DialogContent,
   DialogTitle, Divider, Grid, IconButton, Stack, TextField, Typography, Button,
@@ -26,6 +36,13 @@ const MAX_FILES = 5;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const ACCEPTED_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
+const OUTBOX_STATUS = {
+  pending: { label: "Pendiente", color: "warning" },
+  retrying: { label: "Esperando conexión", color: "warning" },
+  blocked: { label: "Requiere atención", color: "error" },
+  uploading: { label: "Enviando", color: "info" },
+};
+
 export default function PatientCapture() {
   const { user } = useContext(AuthContext);
   const patientId = user?.id || "";
@@ -47,6 +64,12 @@ export default function PatientCapture() {
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [relationshipStatus, setRelationshipStatus] = useState("loading");
   const [relationshipError, setRelationshipError] = useState("");
+  const [outboxItems, setOutboxItems] = useState([]);
+  const [outboxError, setOutboxError] = useState("");
+  const [outboxBusy, setOutboxBusy] = useState(false);
+  const syncingRef = useRef(false);
+  const syncOutboxRef = useRef(null);
+  const checkRetryRequestsRef = useRef(null);
   const imageUrlsRef = useRef({});
 
   const canUpload = relationshipStatus === "active";
@@ -81,8 +104,46 @@ export default function PatientCapture() {
   }, [loadRelationships]);
 
   useEffect(() => {
-    flushPendingIncidents();
-  }, []);
+    if (!patientId) return undefined;
+    let cancelled = false;
+
+    const boot = async () => {
+      await flushPendingIncidents();
+      if (cancelled) return;
+      await refreshOutbox();
+      if (cancelled) return;
+      await syncOutboxRef.current?.();
+      if (cancelled) return;
+      await checkRetryRequestsRef.current?.();
+    };
+    boot();
+
+    const timer = setInterval(() => {
+      syncOutboxRef.current?.();
+      checkRetryRequestsRef.current?.();
+    }, 45000);
+
+    const handleOnline = () => {
+      syncOutboxRef.current?.();
+      checkRetryRequestsRef.current?.();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncOutboxRef.current?.();
+        checkRetryRequestsRef.current?.();
+      }
+    };
+
+    window.addEventListener("online", handleOnline);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      window.removeEventListener("online", handleOnline);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [patientId]);
 
   useEffect(() => {
     filesRef.current = files;
@@ -169,6 +230,184 @@ export default function PatientCapture() {
     }
   };
 
+  const refreshOutbox = useCallback(async () => {
+    if (!patientId) {
+      setOutboxItems([]);
+      return [];
+    }
+    try {
+      const items = await listOutboxItems(patientId);
+      setOutboxItems(items);
+      return items;
+    } catch (err) {
+      setOutboxError(err?.message || "No se pudo consultar la bandeja de salida.");
+      return [];
+    }
+  }, [patientId]);
+
+  const reportOutboxFailure = async (item, result, attempts, retryable, retryAt) => {
+    await reportIncident({
+      plugin: "patient_capture",
+      type: "upload_failed",
+      error: {
+        message: result.error || "No se pudo enviar el lote de imágenes.",
+        status: result.status || null,
+        code: result.status ? "http_error" : "network_error",
+      },
+      patient: { id: item.patient_id, name: item.patient_name || "" },
+      context: {
+        phase: "device_outbox",
+        client_upload_id: item.id,
+        auto_retry: retryable,
+        attempts,
+        next_retry_at: retryable ? retryAt : null,
+        notes: item.notes || "",
+        files: describeFiles(item.files),
+        relationship_status: relationshipStatus,
+        page: typeof window !== "undefined" ? window.location.pathname : "",
+        user_agent: typeof navigator !== "undefined" ? navigator.userAgent : "",
+      },
+      source: "patient-capture-outbox",
+    });
+  };
+
+  const syncOutboxItem = async (item) => {
+    await updateOutboxItem(item.id, {
+      status: "uploading",
+      next_retry_at: null,
+      last_attempt_at: new Date().toISOString(),
+    }).catch(() => null);
+
+    const result = await uploadOutboxItem(item, API_BASE);
+
+    if (result.ok) {
+      await deleteOutboxItem(item.id).catch(() => null);
+      discardPendingIncidentsForUpload(item.id);
+      return { ok: true, result };
+    }
+
+    const attempts = Number(item.attempts || 0) + 1;
+    const retryable = isRetryableFailure(result.status);
+    const retryAt = retryable ? nextRetryAt(attempts) : null;
+
+    await updateOutboxItem(item.id, {
+      status: retryable ? "retrying" : "blocked",
+      attempts,
+      last_error: result.error || "No se pudo enviar el lote.",
+      last_status: result.status || null,
+      next_retry_at: retryAt,
+      last_attempt_at: new Date().toISOString(),
+      blocked_reason: retryable ? "" : "permanent",
+    }).catch(() => null);
+
+    await reportOutboxFailure(item, result, attempts, retryable, retryAt);
+    return { ok: false, result, attempts, retryable, retryAt };
+  };
+
+  const syncOutbox = async ({ force = false, ids = null } = {}) => {
+    if (!patientId || syncingRef.current) return 0;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      await refreshOutbox();
+      return 0;
+    }
+
+    syncingRef.current = true;
+    setOutboxBusy(true);
+    let synced = 0;
+
+    try {
+      // Primero se envían las incidencias en cola para que, si la subida
+      // termina bien, el backend pueda resolverlas automáticamente.
+      await flushPendingIncidents();
+      const items = await listOutboxItems(patientId);
+      setOutboxItems(items);
+      const now = Date.now();
+      const idSet = Array.isArray(ids) ? new Set(ids) : null;
+      const targets = items.filter((item) => {
+        if (idSet) return idSet.has(item.id);
+        if (!force && item.status === "blocked") return false;
+        const retryAt = item.next_retry_at ? new Date(item.next_retry_at).getTime() : 0;
+        return force || !retryAt || retryAt <= now;
+      });
+
+      for (const item of targets) {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) break;
+        const outcome = await syncOutboxItem(item);
+        if (outcome.ok) synced += 1;
+      }
+
+      if (synced > 0) {
+        setMessage(
+          synced === 1
+            ? "1 envío pendiente se sincronizó correctamente."
+            : `${synced} envíos pendientes se sincronizaron correctamente.`
+        );
+        await loadHistory();
+      }
+      await flushPendingIncidents();
+      await refreshOutbox();
+    } catch (err) {
+      setOutboxError(err?.message || "No se pudo sincronizar la bandeja de salida.");
+    } finally {
+      syncingRef.current = false;
+      setOutboxBusy(false);
+    }
+
+    return synced;
+  };
+
+  const checkRetryRequests = async () => {
+    if (!patientId) return;
+    try {
+      const items = await listOutboxItems(patientId);
+      if (!items.length) return;
+
+      const response = await authenticatedFetch(`${API_BASE}/patient/upload-sync/check`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ outbox_ids: items.map((item) => item.id) }),
+      });
+      if (!response.ok) return;
+      const body = await response.json().catch(() => ({}));
+      const requested = Array.isArray(body.requested_outbox_ids)
+        ? body.requested_outbox_ids
+        : [];
+      if (!requested.length) return;
+
+      for (const id of requested) {
+        if (items.some((item) => item.id === id && item.status === "blocked")) {
+          await updateOutboxItem(id, {
+            status: "pending",
+            next_retry_at: new Date().toISOString(),
+            blocked_reason: "",
+          }).catch(() => null);
+        }
+      }
+
+      setMessage("El equipo médico solicitó reintentar un envío. Sincronizando ahora...");
+      await syncOutbox({ force: true, ids: requested });
+    } catch {
+      // La comprobación es best-effort; el reintento periódico sigue activo.
+    }
+  };
+
+  const removeOutboxItem = async (item) => {
+    if (typeof window === "undefined") return;
+    const confirmed = window.confirm(
+      "¿Eliminar este envío pendiente de este dispositivo? Si aún no llegó al servidor, no se podrá recuperar."
+    );
+    if (!confirmed) return;
+    try {
+      await deleteOutboxItem(item.id);
+      await refreshOutbox();
+    } catch (err) {
+      setOutboxError(err?.message || "No se pudo eliminar el envío pendiente.");
+    }
+  };
+
+  syncOutboxRef.current = syncOutbox;
+  checkRetryRequestsRef.current = checkRetryRequests;
+
   const toggleImage = async (capture) => {
     const id = capture.gridfs_id;
     if (imageUrls[id]) {
@@ -226,6 +465,7 @@ export default function PatientCapture() {
     setError("");
     setMessage(null);
     setUploaded([]);
+    setOutboxError("");
 
     if (!canUpload) {
       setError(
@@ -251,53 +491,54 @@ export default function PatientCapture() {
       return;
     }
 
-    const formData = new FormData();
-    formData.append("patient_id", patientId);
-    formData.append("patient_name", user?.name || "");
-    formData.append("notes", notes.trim());
-    files.forEach((item) => formData.append("files", item.file));
+    const outboxItem = createOutboxItem({
+      patientId,
+      patientName: user?.name || "",
+      notes: notes.trim(),
+      files: files.map((item) => item.file),
+    });
+
+    let storedOnDevice = false;
+    try {
+      await putOutboxItem(outboxItem);
+      storedOnDevice = true;
+      setOutboxItems(await listOutboxItems(patientId));
+    } catch (err) {
+      setOutboxError(
+        err?.message ||
+          "No se pudo guardar la imagen en este dispositivo. Mantén la selección e inténtalo de nuevo."
+      );
+    }
 
     setLoading(true);
-    let responseStatus = 0;
+    syncingRef.current = true;
+    setOutboxBusy(true);
     try {
-      const response = await authenticatedFetch(`${API_BASE}/patient-captures/`, {
-        method: "POST",
-        body: formData,
-      });
-      responseStatus = response.status;
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(body.detail || `La API respondió con el estado ${response.status}.`);
+      const outcome = await syncOutboxItem(outboxItem);
+      if (outcome.ok) {
+        const body = outcome.result.body || {};
+        setUploaded(Array.isArray(body.captures) ? body.captures : []);
+        setMessage(body.message || "Imágenes enviadas correctamente.");
+        setFiles([]);
+        setNotes("");
+        await loadHistory();
+        await flushPendingIncidents();
+      } else {
+        const baseMessage = outcome.result.error || "No se pudo conectar con el backend.";
+        setError(
+          storedOnDevice
+            ? `${baseMessage} La imagen quedó guardada en este dispositivo y se reenviará automáticamente cuando vuelva la conexión.`
+            : `${baseMessage} No se pudo guardar la imagen en este dispositivo; mantén la selección e inténtalo de nuevo.`
+        );
+        if (storedOnDevice) {
+          setFiles([]);
+          setNotes("");
+        }
       }
-      setUploaded(body.captures || []);
-      setMessage(body.message || "Imágenes enviadas correctamente.");
-      setFiles([]);
-      setNotes("");
-      await loadHistory();
-      flushPendingIncidents();
-    } catch (err) {
-      const errorMessage = err.message || "No se pudo conectar con el backend.";
-      setError(errorMessage);
-      reportIncident({
-        plugin: "patient_capture",
-        type: "upload_failed",
-        error: {
-          message: errorMessage,
-          status: responseStatus || null,
-          code: responseStatus ? "http_error" : "network_error",
-        },
-        patient: { id: patientId, name: user?.name || "" },
-        context: {
-          phase: "browser_upload",
-          notes: notes.trim(),
-          files: describeFiles(files),
-          relationship_status: relationshipStatus,
-          page: typeof window !== "undefined" ? window.location.pathname : "",
-          user_agent: typeof navigator !== "undefined" ? navigator.userAgent : "",
-        },
-        source: "patient-capture",
-      });
+      await refreshOutbox();
     } finally {
+      syncingRef.current = false;
+      setOutboxBusy(false);
       setLoading(false);
     }
   };
@@ -346,6 +587,104 @@ export default function PatientCapture() {
                 {canUpload && (
                   <Alert severity="success" sx={{ mb: 2 }}>
                     Tienes un médico vinculado activo. Puedes enviar nuevas capturas.
+                  </Alert>
+                )}
+
+                {outboxError && (
+                  <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setOutboxError("")}>
+                    {outboxError}
+                  </Alert>
+                )}
+
+                {outboxItems.length > 0 && (
+                  <Alert severity="info" sx={{ mb: 2 }}>
+                    <Typography variant="subtitle2" fontWeight={700}>
+                      {outboxItems.length === 1
+                        ? "1 envío pendiente guardado en este dispositivo"
+                        : `${outboxItems.length} envíos pendientes guardados en este dispositivo`}
+                    </Typography>
+                    <Typography variant="body2">
+                      Las imágenes están a salvo en este navegador y se enviarán solas al recuperar la conexión.
+                      No necesitas volver a seleccionarlas.
+                    </Typography>
+                    <Stack spacing={1.25} sx={{ mt: 1.5 }}>
+                      {outboxItems.map((item) => {
+                        const statusMeta = OUTBOX_STATUS[item.status] || OUTBOX_STATUS.pending;
+                        return (
+                          <Box
+                            key={item.id}
+                            sx={{ border: "1px solid", borderColor: "divider", borderRadius: 2, p: 1.25 }}
+                          >
+                            <Stack
+                              direction={{ xs: "column", sm: "row" }}
+                              spacing={1}
+                              alignItems={{ xs: "stretch", sm: "center" }}
+                              justifyContent="space-between"
+                            >
+                              <Box sx={{ minWidth: 0 }}>
+                                <Typography variant="body2" fontWeight={700}>
+                                  {item.files?.length || 0} imagen(es) · {formatDateTime(item.created_at)}
+                                </Typography>
+                                <Typography variant="caption" color="text.secondary" display="block" sx={{ wordBreak: "break-word" }}>
+                                  {item.files?.map((file) => file.name).join(", ") || "Capturas pendientes"}
+                                </Typography>
+                              </Box>
+                              <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
+                                <Chip size="small" color={statusMeta.color} label={statusMeta.label} />
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  disabled={outboxBusy}
+                                  onClick={() => syncOutbox({ force: true, ids: [item.id] })}
+                                >
+                                  Reintentar ahora
+                                </Button>
+                                <Button
+                                  size="small"
+                                  color="error"
+                                  disabled={outboxBusy}
+                                  onClick={() => removeOutboxItem(item)}
+                                >
+                                  Eliminar
+                                </Button>
+                              </Stack>
+                            </Stack>
+                            {item.attempts > 0 && (
+                              <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>
+                                Intentos: {item.attempts}
+                                {item.last_status ? ` · Último estado HTTP: ${item.last_status}` : ""}
+                              </Typography>
+                            )}
+                            {item.last_error && (
+                              <Typography variant="caption" color="error.main" display="block" sx={{ mt: 0.25, wordBreak: "break-word" }}>
+                                {item.last_error}
+                              </Typography>
+                            )}
+                            {item.status !== "blocked" && item.next_retry_at && (
+                              <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.25 }}>
+                                Próximo intento automático: {formatDateTime(item.next_retry_at)}
+                              </Typography>
+                            )}
+                            {item.status === "blocked" && (
+                              <Typography variant="caption" color="warning.main" display="block" sx={{ mt: 0.25 }}>
+                                {item.last_status === 401 || item.last_status === 403
+                                  ? "Tu sesión venció. Inicia sesión de nuevo y pulsa «Reintentar ahora»."
+                                  : "Este envío no puede completarse automáticamente. Elimínalo y vuelve a seleccionar las imágenes si el problema continúa."}
+                              </Typography>
+                            )}
+                          </Box>
+                        );
+                      })}
+                    </Stack>
+                    <Button
+                      size="small"
+                      variant="text"
+                      sx={{ mt: 1 }}
+                      disabled={outboxBusy}
+                      onClick={() => syncOutbox({ force: true })}
+                    >
+                      {outboxBusy ? "Sincronizando..." : "Reintentar todos ahora"}
+                    </Button>
                   </Alert>
                 )}
 

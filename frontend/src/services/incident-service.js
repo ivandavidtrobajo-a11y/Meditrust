@@ -28,7 +28,12 @@ const writeQueue = (queue) => {
 };
 
 const enqueuePending = (payload) => {
-  const queue = readQueue();
+  const uploadId = String(payload?.context?.client_upload_id || "");
+  const queue = uploadId
+    ? readQueue().filter(
+        (item) => String(item?.payload?.context?.client_upload_id || "") !== uploadId
+      )
+    : readQueue();
   const signature = JSON.stringify(payload);
   if (queue.some((item) => item.signature === signature)) return;
   queue.push({
@@ -100,4 +105,21 @@ export function describeFiles(files) {
       content_type: file?.type || "desconocido",
     };
   });
+}
+
+/**
+ * Elimina reportes que quedaron en cola para un lote que ya se sincronizó.
+ * Evita crear una incidencia obsoleta después de recuperar la conexión.
+ */
+export function discardPendingIncidentsForUpload(clientUploadId) {
+  const uploadId = String(clientUploadId || "").trim();
+  if (!uploadId) return 0;
+
+  const queue = readQueue();
+  const remaining = queue.filter(
+    (item) => String(item?.payload?.context?.client_upload_id || "") !== uploadId
+  );
+  const removed = queue.length - remaining.length;
+  if (removed) writeQueue(remaining);
+  return removed;
 }

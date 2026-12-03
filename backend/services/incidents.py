@@ -176,15 +176,28 @@ def create_incident(
 
     if dedupe_window_minutes:
         cutoff = now - timedelta(minutes=dedupe_window_minutes)
+        dedupe_filter = {
+            "plugin": plugin_key,
+            "type": type_key,
+            "user.id": user_ref["id"],
+            "patient.id": patient_ref["id"],
+            "status": {"$in": ["open", "acknowledged"]},
+        }
+        # Un mismo paciente puede tener varios lotes pendientes. El lote es
+        # parte de la identidad de la incidencia para no mezclar archivos.
+        batch_id = _str(
+            context_data.get("client_upload_id", "")
+            if isinstance(context_data, dict)
+            else "",
+            120,
+        )
+        if batch_id:
+            dedupe_filter["context.client_upload_id"] = batch_id
+        else:
+            # Sin lote estable se mantiene la ventana temporal original.
+            dedupe_filter["updated_at"] = {"$gte": cutoff}
         existing = collection.find_one(
-            {
-                "plugin": plugin_key,
-                "type": type_key,
-                "user.id": user_ref["id"],
-                "patient.id": patient_ref["id"],
-                "status": {"$in": ["open", "acknowledged"]},
-                "updated_at": {"$gte": cutoff},
-            },
+            dedupe_filter,
             sort=[("updated_at", -1)],
         )
         if existing:
@@ -468,6 +481,35 @@ def _mark_action(incident, actor, action_key, note="", details=None, context=Non
     return serialize_incident(_get_incident(str(current["_id"])))
 
 
+def _request_retry(incident, actor, note):
+    context = dict(incident.get("context") or {})
+    upload_id = _str(context.get("client_upload_id", ""), 120)
+    if not upload_id:
+        raise IncidentActionError(
+            "Esta incidencia no tiene un lote pendiente en el dispositivo de la paciente."
+        )
+    now = _now()
+    context["retry_requested_at"] = now.isoformat()
+    context["retry_requested_by"] = _user_ref(actor)
+    requests = list(context.get("retry_requests") or [])
+    requests.append(
+        {
+            "at": now.isoformat(),
+            "actor_id": _str(actor.get("_id", actor.get("id", "")), 120),
+            "note": _str(note, 500),
+        }
+    )
+    context["retry_requests"] = requests[-10:]
+    return _mark_action(
+        incident,
+        actor,
+        "request_retry",
+        note,
+        {"client_upload_id": upload_id},
+        context,
+    )
+
+
 def _manual_upload(incident, actor, files, note):
     patient = incident.get("patient") or {}
     patient_id = _str(patient.get("id", ""), 120)
@@ -619,6 +661,7 @@ def _reprocess_analysis(incident, actor, note):
 
 ACTION_HANDLERS = {
     "patient_capture": {
+        "request_retry": _request_retry,
         "manual_upload": _manual_upload,
         "reprocess_analysis": _reprocess_analysis,
     }
@@ -658,3 +701,60 @@ def incident_contains_file(incident, gridfs_id):
         elif isinstance(current, list):
             stack.extend(current)
     return False
+
+
+def auto_resolve_upload_incidents(patient_id, client_upload_id, actor=None):
+    """Cierra las incidencias de un lote cuando la sincronización termina."""
+    upload_id = _str(client_upload_id, 120)
+    if not upload_id:
+        return 0
+
+    database = get_db()
+    now = _now()
+    incidents = list(
+        database.incidents.find(
+            {
+                "plugin": "patient_capture",
+                "type": "upload_failed",
+                "patient.id": _str(patient_id, 120),
+                "context.client_upload_id": upload_id,
+                "status": {"$in": ["open", "acknowledged"]},
+            }
+        )
+    )
+    for incident in incidents:
+        database.incidents.update_one(
+            {"_id": incident["_id"]},
+            {
+                "$set": {
+                    "status": "resolved",
+                    "updated_at": now,
+                    "resolved_at": now,
+                    "resolved_by": {
+                        "id": "system",
+                        "name": "Sincronización automática",
+                        "role": "system",
+                    },
+                    "resolved_automatically": True,
+                    "resolution_note": (
+                        "Sincronización automática completada: las imágenes pendientes "
+                        "llegaron al servidor desde el dispositivo de la paciente."
+                    ),
+                    "last_status_note": "Resuelta automáticamente al completarse la subida.",
+                },
+                "$push": {
+                    "events": {
+                        "$each": [
+                            _event(
+                                "incident.auto_resolved",
+                                actor,
+                                "Sincronización automática completada.",
+                                {"client_upload_id": upload_id},
+                            )
+                        ],
+                        "$slice": -60,
+                    }
+                },
+            },
+        )
+    return len(incidents)

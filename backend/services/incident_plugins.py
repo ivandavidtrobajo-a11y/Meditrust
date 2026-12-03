@@ -31,6 +31,16 @@ PATIENT_CAPTURE_PLUGIN = {
     },
     "actions": [
         {
+            "key": "request_retry",
+            "label": "Solicitar reintento",
+            "kind": "simple",
+            "description": (
+                "Marca la incidencia para que la aplicación de la paciente reintente "
+                "la subida en cuanto tenga conexión. No requiere que el administrador "
+                "tenga el archivo original."
+            ),
+        },
+        {
             "key": "manual_upload",
             "label": "Recargar imágenes",
             "kind": "files",
