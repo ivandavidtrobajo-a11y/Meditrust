@@ -25,6 +25,7 @@ function SidenavCollapse({
   icon,
   name,
   active,
+  badge = 0,
   component = "div",
   to,
   href,
@@ -77,6 +78,30 @@ function SidenavCollapse({
             })
           }
         />
+        {Number(badge) > 0 && (
+          <MDBox
+            component="span"
+            sx={{
+              ml: miniSidenav ? 0 : "auto",
+              mr: miniSidenav ? 0 : 0.5,
+              minWidth: 20,
+              height: 20,
+              px: 0.6,
+              borderRadius: 10,
+              bgcolor: "error.main",
+              color: "error.contrastText",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontSize: "0.68rem",
+              fontWeight: 700,
+              lineHeight: 1,
+              flexShrink: 0,
+            }}
+          >
+            {Number(badge) > 99 ? "99+" : badge}
+          </MDBox>
+        )}
       </MDBox>
     </ListItem>
   );
@@ -84,6 +109,7 @@ function SidenavCollapse({
 
 SidenavCollapse.defaultProps = {
   active: false,
+  badge: 0,
   component: "div",
   to: undefined,
   href: undefined,
@@ -96,6 +122,7 @@ SidenavCollapse.propTypes = {
   icon: PropTypes.node.isRequired,
   name: PropTypes.string.isRequired,
   active: PropTypes.bool,
+  badge: PropTypes.number,
   component: PropTypes.elementType,
   to: PropTypes.string,
   href: PropTypes.string,

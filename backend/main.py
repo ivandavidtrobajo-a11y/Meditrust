@@ -1,7 +1,7 @@
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException, Depends, status
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import os
 import logging
 import uuid
@@ -48,6 +48,17 @@ from services.authorization import (
 )
 from services.clinical_workflow import router as clinical_workflow_router
 from services.capture_analysis import manager as capture_analysis_manager
+from services.incident_plugins import list_plugins
+from services.incidents import (
+    IncidentError,
+    create_incident,
+    get_incident,
+    incident_contains_file,
+    incident_summary,
+    list_incidents,
+    perform_incident_action,
+    update_incident_status,
+)
 
 load_dotenv()
 try:
@@ -130,6 +141,17 @@ def start_capture_analysis_worker():
             except Exception:
                 logging.exception("No se pudo crear un índice de análisis de capturas.")
 
+        for keys in [
+            [("status", 1), ("created_at", -1)],
+            [("plugin", 1), ("type", 1), ("status", 1)],
+            [("user.id", 1), ("created_at", -1)],
+            [("updated_at", -1)],
+        ]:
+            try:
+                database.incidents.create_index(keys)
+            except Exception:
+                logging.exception("No se pudo crear un índice del centro de incidencias.")
+
         # Índices únicos dispersos: los documentos históricos sin SHA-256 no se ven afectados.
         for collection, field, index_name in [
             (database.documents, "sha256", "unique_document_content_sha256"),
@@ -173,6 +195,21 @@ class AdminUserUpdateRequest(BaseModel):
 
 class AdminUserStatusRequest(BaseModel):
     is_active: bool
+
+
+class IncidentReportRequest(BaseModel):
+    plugin: str
+    type: str
+    title: str = ""
+    error: dict = Field(default_factory=dict)
+    context: dict = Field(default_factory=dict)
+    patient: dict = Field(default_factory=dict)
+    source: str = "api"
+
+
+class IncidentStatusRequest(BaseModel):
+    status: str
+    note: str = ""
 
 
 class CaptureReanalysisRequest(BaseModel):
@@ -563,6 +600,185 @@ def admin_create_doctor(request: DoctorCreateRequest, current_user=Depends(get_c
     }
 
 
+# ── Centro de incidencias ───────────────────────────
+
+@app.post("/incidents/report", status_code=201)
+def report_incident(payload: IncidentReportRequest, current_user=Depends(get_current_user)):
+    """Registra una incidencia desde un cliente autenticado.
+
+    El usuario se toma del token, nunca del cuerpo, para que las referencias
+    mostradas al administrador sean fiables.
+    """
+    try:
+        incident = create_incident(
+            payload.plugin,
+            payload.type,
+            current_user,
+            title=payload.title,
+            error=payload.error,
+            context=payload.context,
+            patient=payload.patient,
+            source=payload.source,
+        )
+    except IncidentError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    return {"message": "Incidencia registrada.", "incident": incident}
+
+
+@app.get("/admin/incidents/plugins")
+def admin_incident_plugins(current_user=Depends(get_current_user)):
+    require_admin(current_user)
+    return {"plugins": list_plugins()}
+
+
+@app.get("/admin/incidents/summary")
+def admin_incident_summary(current_user=Depends(get_current_user)):
+    require_admin(current_user)
+    return incident_summary()
+
+
+@app.get("/admin/incidents")
+def admin_list_incidents(
+    status: str = None,
+    plugin: str = None,
+    q: str = None,
+    limit: int = 100,
+    offset: int = 0,
+    current_user=Depends(get_current_user),
+):
+    require_admin(current_user)
+    try:
+        return list_incidents(
+            status=status,
+            plugin=plugin,
+            query=q,
+            limit=limit,
+            offset=offset,
+        )
+    except IncidentError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@app.patch("/admin/incidents/{incident_id}/status")
+def admin_update_incident_status(
+    incident_id: str,
+    payload: IncidentStatusRequest,
+    current_user=Depends(get_current_user),
+):
+    require_admin(current_user)
+    try:
+        incident = update_incident_status(
+            incident_id,
+            payload.status,
+            current_user,
+            payload.note,
+        )
+    except IncidentError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    return {"message": "Incidencia actualizada.", "incident": incident}
+
+
+@app.post("/admin/incidents/{incident_id}/actions/{action}")
+async def admin_incident_action(
+    incident_id: str,
+    action: str,
+    note: str = Form(""),
+    files: list[UploadFile] | None = File(default=None),
+    current_user=Depends(get_current_user),
+):
+    """Ejecuta una acción declarada por el plugin de la incidencia."""
+    require_admin(current_user)
+    uploads = files or []
+    if len(uploads) > 5:
+        raise HTTPException(status_code=422, detail="Puedes recargar como máximo 5 imágenes por operación.")
+
+    payload_files = []
+    for upload in uploads:
+        content = await upload.read(8 * 1024 * 1024 + 1)
+        payload_files.append({
+            "content": content,
+            "filename": Path(upload.filename or "captura").name[:180],
+        })
+
+    try:
+        result = perform_incident_action(
+            incident_id,
+            action,
+            current_user,
+            files=payload_files,
+            note=note,
+        )
+    except IncidentError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except Exception:
+        logging.exception("Error ejecutando la acción %s de la incidencia %s", action, incident_id)
+        raise HTTPException(status_code=500, detail="No se pudo ejecutar la acción de recuperación.")
+    return result
+
+
+@app.get("/admin/incidents/{incident_id}/files/{gridfs_id}")
+def admin_incident_file(
+    incident_id: str,
+    gridfs_id: str,
+    current_user=Depends(get_current_user),
+):
+    """Permite al administrador revisar una imagen vinculada a la incidencia."""
+    require_admin(current_user)
+    database = get_db()
+    try:
+        incident = get_incident(incident_id)
+    except IncidentError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+
+    patient_id = str((incident.get("patient") or {}).get("id", ""))
+    record = database["patient_capture_records"].find_one({
+        "patient_id": patient_id,
+        "gridfs_id": str(gridfs_id),
+    })
+    if record is None and not incident_contains_file(incident, gridfs_id):
+        raise HTTPException(status_code=404, detail="Archivo no vinculado a esta incidencia.")
+
+    try:
+        object_id = ObjectId(gridfs_id)
+    except (InvalidId, TypeError):
+        raise HTTPException(status_code=404, detail="Archivo no encontrado.")
+
+    bucket = GridFSBucket(database, bucket_name="patient_capture_images")
+    try:
+        stream = bucket.open_download_stream(object_id)
+    except Exception:
+        logging.exception("No se pudo recuperar el archivo de la incidencia desde GridFS")
+        raise HTTPException(status_code=404, detail="Archivo no encontrado.")
+
+    filename = Path(
+        (record or {}).get("original_filename")
+        or (stream.metadata or {}).get("original_filename")
+        or "captura"
+    ).name
+    safe_filename = filename.replace('"', "").replace("\\", "_").replace("\r", "").replace("\n", "")
+
+    def iter_gridfs_chunks():
+        try:
+            while True:
+                chunk = stream.read(64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            stream.close()
+
+    return StreamingResponse(
+        iter_gridfs_chunks(),
+        media_type=(record or {}).get("content_type")
+        or (stream.metadata or {}).get("content_type", "application/octet-stream"),
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @app.post("/logout")
 def logout():
     return None
@@ -727,7 +943,6 @@ async def upload_patient_captures(
                 "uploaded_at": uploaded_at,
             }
             records.insert_one(record)
-            capture_analysis_manager.enqueue(patient_id, str(gridfs_id), item["filename"], actor_id=user_id)
             stored.append({
                 "id": str(gridfs_id),
                 "patient_id": patient_id,
@@ -737,8 +952,48 @@ async def upload_patient_captures(
                 "analysis_status": "queued",
                 "uploaded_at": uploaded_at.isoformat(),
             })
-    except Exception:
+            capture_analysis_manager.enqueue(patient_id, str(gridfs_id), item["filename"], actor_id=user_id)
+    except Exception as exc:
         logging.exception("Error guardando capturas de paciente")
+        try:
+            create_incident(
+                "patient_capture",
+                "upload_failed",
+                current_user,
+                error={
+                    "message": "No se pudieron guardar todas las imágenes. Comprueba la conexión con MongoDB.",
+                    "detail": f"{type(exc).__name__}: {exc}",
+                    "status": 500,
+                },
+                context={
+                    "phase": "server_storage",
+                    "notes": notes,
+                    "files": [
+                        {
+                            "name": item["filename"],
+                            "size": item["size"],
+                            "content_type": item["content_type"],
+                        }
+                        for item in validated
+                    ],
+                    "stored_files": [
+                        {
+                            "gridfs_id": item["id"],
+                            "filename": item["filename"],
+                            "content_type": item["content_type"],
+                            "size_bytes": item["size_bytes"],
+                            "uploaded_at": item["uploaded_at"],
+                        }
+                        for item in stored
+                    ],
+                    "stored_count": len(stored),
+                    "total_count": len(validated),
+                },
+                patient={"id": patient_id, "name": patient_name},
+                source="backend-patient-capture",
+            )
+        except Exception:
+            logging.exception("No se pudo registrar la incidencia de la subida fallida.")
         raise HTTPException(status_code=500, detail="No se pudieron guardar todas las imágenes. Comprueba la conexión con MongoDB.")
 
     return {"message": f"{len(stored)} imagen(es) guardada(s) correctamente.", "captures": stored}

@@ -13,6 +13,7 @@ import SignIn from "layouts/authentication/sign-in";
 import SignUp from "layouts/authentication/sign-up";
 
 import UserManagement from "layouts/user-management";
+import IncidentCenter from "layouts/incident-center";
 
 import Login from "auth/login";
 import Register from "auth/register";
@@ -79,6 +80,16 @@ const routes = [
     route: "/user-management",
     allowedRoles: ["admin"],
     component: <UserManagement />,
+  },
+
+  {
+    type: "admin",
+    name: "Incidencias",
+    key: "incident-center",
+    icon: <Icon fontSize="small">report_problem</Icon>,
+    route: "/incident-center",
+    allowedRoles: ["admin"],
+    component: <IncidentCenter />,
   },
 
   {

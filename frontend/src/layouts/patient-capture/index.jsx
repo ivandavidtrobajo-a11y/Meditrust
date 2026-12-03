@@ -1,6 +1,7 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AuthContext } from "context";
 import { authenticatedFetch, getAuthToken } from "services/api-client";
+import { describeFiles, flushPendingIncidents, reportIncident } from "services/incident-service";
 import {
   Alert, Box, Card, CardContent, Chip, CircularProgress, Dialog, DialogContent,
   DialogTitle, Divider, Grid, IconButton, Stack, TextField, Typography, Button,
@@ -78,6 +79,10 @@ export default function PatientCapture() {
   useEffect(() => {
     loadRelationships();
   }, [loadRelationships]);
+
+  useEffect(() => {
+    flushPendingIncidents();
+  }, []);
 
   useEffect(() => {
     filesRef.current = files;
@@ -253,11 +258,13 @@ export default function PatientCapture() {
     files.forEach((item) => formData.append("files", item.file));
 
     setLoading(true);
+    let responseStatus = 0;
     try {
       const response = await authenticatedFetch(`${API_BASE}/patient-captures/`, {
         method: "POST",
         body: formData,
       });
+      responseStatus = response.status;
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
         throw new Error(body.detail || `La API respondió con el estado ${response.status}.`);
@@ -267,8 +274,29 @@ export default function PatientCapture() {
       setFiles([]);
       setNotes("");
       await loadHistory();
+      flushPendingIncidents();
     } catch (err) {
-      setError(err.message || "No se pudo conectar con el backend.");
+      const errorMessage = err.message || "No se pudo conectar con el backend.";
+      setError(errorMessage);
+      reportIncident({
+        plugin: "patient_capture",
+        type: "upload_failed",
+        error: {
+          message: errorMessage,
+          status: responseStatus || null,
+          code: responseStatus ? "http_error" : "network_error",
+        },
+        patient: { id: patientId, name: user?.name || "" },
+        context: {
+          phase: "browser_upload",
+          notes: notes.trim(),
+          files: describeFiles(files),
+          relationship_status: relationshipStatus,
+          page: typeof window !== "undefined" ? window.location.pathname : "",
+          user_agent: typeof navigator !== "undefined" ? navigator.userAgent : "",
+        },
+        source: "patient-capture",
+      });
     } finally {
       setLoading(false);
     }

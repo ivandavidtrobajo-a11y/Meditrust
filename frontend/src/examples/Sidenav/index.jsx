@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useLocation, NavLink } from "react-router-dom";
 import { useContext } from "react";
 import { AuthContext } from "context";
@@ -15,6 +15,7 @@ import SidenavCollapse from "examples/Sidenav/SidenavCollapse";
 import SidenavRoot from "examples/Sidenav/SidenavRoot";
 import sidenavLogoLabel from "examples/Sidenav/styles/sidenav";
 import AuthService from "services/auth-service";
+import { authenticatedFetch } from "services/api-client";
 import {
   useMaterialUIController,
   setMiniSidenav,
@@ -23,6 +24,8 @@ import {
   setOpenConfigurator,
 } from "context";
 
+const API_BASE = import.meta.env.VITE_AI_API_URL || "http://127.0.0.1:8000";
+
 function Sidenav({ color, brand, brandName, routes, ...rest }) {
   const authContext = useContext(AuthContext);
   const visibleRoutes = routes.filter(
@@ -30,9 +33,37 @@ function Sidenav({ color, brand, brandName, routes, ...rest }) {
   );
   const [controller, dispatch] = useMaterialUIController();
   const { miniSidenav, transparentSidenav, whiteSidenav, darkMode, sidenavColor } = controller;
+  const [openIncidents, setOpenIncidents] = useState(0);
+  const isAdmin = authContext.user?.role === "admin";
   const location = useLocation();
   const theme = useTheme();
   const isMobileDrawer = useMediaQuery(theme.breakpoints.down("lg"));
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setOpenIncidents(0);
+      return undefined;
+    }
+    let active = true;
+    const loadIncidentBadge = async () => {
+      try {
+        const response = await authenticatedFetch(`${API_BASE}/admin/incidents/summary`);
+        if (!response.ok) return;
+        const body = await response.json().catch(() => ({}));
+        if (active) setOpenIncidents(Number(body?.counts?.open || 0));
+      } catch {
+        // El badge es informativo: un fallo de red no debe romper el menú.
+      }
+    };
+    loadIncidentBadge();
+    const timer = setInterval(loadIncidentBadge, 60000);
+    window.addEventListener("meditrust:incidents-updated", loadIncidentBadge);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener("meditrust:incidents-updated", loadIncidentBadge);
+    };
+  }, [isAdmin]);
 
   let textColor = "white";
   if (transparentSidenav || (whiteSidenav && !darkMode)) textColor = "dark";
@@ -83,6 +114,7 @@ function Sidenav({ color, brand, brandName, routes, ...rest }) {
             name={name}
             icon={icon}
             active={isRouteActive(route)}
+            badge={key === "incident-center" ? openIncidents : 0}
           />
         );
       }
@@ -134,6 +166,27 @@ function Sidenav({ color, brand, brandName, routes, ...rest }) {
         name={name}
         icon={icon}
         active={isRouteActive(route)}
+        badge={key === "incident-center" ? openIncidents : 0}
+      />
+    );
+  });
+
+  const renderAdminRoutes = visibleRoutes.map(({ type, name, icon, key, href, route }) => {
+    if (type !== "admin") return null;
+    const itemKey = key || route || href || name;
+    return (
+      <SidenavCollapse
+        key={itemKey}
+        component={href ? Link : NavLink}
+        to={href ? undefined : route}
+        href={href}
+        target={href ? "_blank" : undefined}
+        rel={href ? "noreferrer" : undefined}
+        onClick={isMobileDrawer && !href ? closeSidenav : undefined}
+        name={name}
+        icon={icon}
+        active={isRouteActive(route)}
+        badge={key === "incident-center" ? openIncidents : 0}
       />
     );
   });
@@ -193,6 +246,29 @@ function Sidenav({ color, brand, brandName, routes, ...rest }) {
         }
       />
       <List sx={{ px: 1, pb: 2, flexGrow: 1 }}>
+        {visibleRoutes.some((item) => item.type === "admin") && (
+          <>
+            <MDBox display="flex" flexDirection="column" alignItems="stretch">
+              <MDTypography
+                color={textColor}
+                variant="caption"
+                fontWeight="medium"
+                pl="1.5rem"
+                py={1}
+              >
+                Administración
+              </MDTypography>
+              {renderAdminRoutes}
+            </MDBox>
+            <Divider
+              sx={{ my: 1 }}
+              light={
+                (!darkMode && !whiteSidenav && !transparentSidenav) ||
+                (darkMode && !transparentSidenav && whiteSidenav)
+              }
+            />
+          </>
+        )}
         {visibleRoutes.some((item) => item.type === "examples") && (
           <>
             <MDBox display="flex" flexDirection="column" alignItems="stretch">

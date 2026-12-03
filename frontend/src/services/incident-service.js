@@ -1,0 +1,103 @@
+import { authenticatedFetch } from "services/api-client";
+
+const API_BASE = import.meta.env.VITE_AI_API_URL || "http://127.0.0.1:8000";
+const PENDING_KEY = "meditrust:pending-incidents";
+const MAX_PENDING = 20;
+
+const readQueue = () => {
+  if (typeof window === "undefined") return [];
+  try {
+    const value = JSON.parse(window.localStorage.getItem(PENDING_KEY) || "[]");
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeQueue = (queue) => {
+  if (typeof window === "undefined") return;
+  try {
+    if (queue.length) {
+      window.localStorage.setItem(PENDING_KEY, JSON.stringify(queue.slice(-MAX_PENDING)));
+    } else {
+      window.localStorage.removeItem(PENDING_KEY);
+    }
+  } catch {
+    // El reporte es best-effort: una cuota llena no debe romper la subida.
+  }
+};
+
+const enqueuePending = (payload) => {
+  const queue = readQueue();
+  const signature = JSON.stringify(payload);
+  if (queue.some((item) => item.signature === signature)) return;
+  queue.push({
+    signature,
+    payload,
+    queued_at: new Date().toISOString(),
+    attempts: 0,
+  });
+  writeQueue(queue);
+};
+
+const sendIncident = async (payload) => {
+  try {
+    const response = await authenticatedFetch(`${API_BASE}/incidents/report`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      console.warn("No se pudo registrar la incidencia:", body.detail || response.status);
+      return { ok: false, incident: null };
+    }
+    return { ok: true, incident: body.incident || null };
+  } catch (error) {
+    console.warn("No se pudo contactar con el registro de incidencias:", error);
+    return { ok: false, incident: null };
+  }
+};
+
+/**
+ * Envía una incidencia al backend. Si la red o el servidor no están
+ * disponibles, el reporte queda en localStorage y se reintenta más tarde.
+ */
+export async function reportIncident(payload) {
+  const result = await sendIncident(payload);
+  if (!result.ok) enqueuePending(payload);
+  return result.incident;
+}
+
+/**
+ * Reintenta los reportes pendientes. Se llama al abrir la captura de la
+ * paciente y después de una subida exitosa.
+ */
+export async function flushPendingIncidents() {
+  const queue = readQueue();
+  if (!queue.length) return 0;
+
+  const remaining = [];
+  let sent = 0;
+  for (const item of queue) {
+    const result = await sendIncident(item.payload);
+    if (result.ok) {
+      sent += 1;
+    } else {
+      remaining.push({ ...item, attempts: Number(item.attempts || 0) + 1 });
+    }
+  }
+  writeQueue(remaining);
+  return sent;
+}
+
+export function describeFiles(files) {
+  return (files || []).map((item) => {
+    const file = item?.file || item;
+    return {
+      name: file?.name || "archivo",
+      size: Number(file?.size || 0),
+      content_type: file?.type || "desconocido",
+    };
+  });
+}
