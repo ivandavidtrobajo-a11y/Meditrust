@@ -267,4 +267,137 @@ class Neo4jConnection:
             f"{len(registro_rows)} registros"
         )
 
+    def insert_dataset_v2(
+        self,
+        policlinico,
+        periodo,
+        gbts,
+        conceptos,
+        filename=None,
+        sha256=None,
+    ):
+        """Grafo fiel al consolidado: Policlínico -> GBT -> CMF y GBT -> Concepto.
+
+        No usa el nombre del concepto como única clave: conserva la fila de
+        origen para que dos indicadores homónimos (por ejemplo, dos filas
+        'RIESGO PRECONCEPCIONAL') no se pisen entre sí.
+        """
+        self.execute_query(
+            """
+            MERGE (p:Policlinico {nombre: $policlinico})
+            MERGE (per:Periodo {texto: $periodo})
+            MERGE (p)-[:REGISTRA_EN]->(per)
+            """,
+            {"policlinico": policlinico, "periodo": periodo},
+        )
+
+        filas_gbt = [
+            {
+                "numero": int(g["numero"]),
+                "hoja": g.get("hoja", ""),
+                "total": g.get("total"),
+                "cons": g.get("cons"),
+                "terr": g.get("terr"),
+            }
+            for g in gbts
+        ]
+        if filas_gbt:
+            self.execute_query(
+                """
+                UNWIND $gbts AS row
+                MATCH (p:Policlinico {nombre: $policlinico})
+                MERGE (g:GBT {policlinico: $policlinico, numero: row.numero})
+                SET g.hoja = row.hoja,
+                    g.total = row.total,
+                    g.cons = row.cons,
+                    g.terr = row.terr
+                MERGE (p)-[:TIENE_GBT]->(g)
+                """,
+                {"policlinico": policlinico, "gbts": filas_gbt},
+            )
+
+        filas_cmf = [
+            {
+                "gbt": int(g["numero"]),
+                "nombre": f"CMF {numero}",
+                "total": valor,
+            }
+            for g in gbts
+            for numero, valor in (g.get("cmf_totales") or {}).items()
+        ]
+        if filas_cmf:
+            self.execute_query(
+                """
+                UNWIND $cmfs AS row
+                MATCH (g:GBT {policlinico: $policlinico, numero: row.gbt})
+                MERGE (c:CMF {
+                    policlinico: $policlinico,
+                    gbt: row.gbt,
+                    nombre: row.nombre
+                })
+                SET c.total = row.total
+                MERGE (g)-[:TIENE_CMF]->(c)
+                """,
+                {"policlinico": policlinico, "cmfs": filas_cmf},
+            )
+
+        filas_concepto = []
+        for concepto in conceptos:
+            filas_concepto.append({
+                "nombre": concepto.get("nombre"),
+                "fila": int(concepto.get("fila", 0)),
+                "total_general": concepto.get("total_general"),
+                "valores": [
+                    {"gbt": int(gbt), "valor": valor}
+                    for gbt, valor in (concepto.get("gbt_valores") or {}).items()
+                ],
+            })
+
+        if filas_concepto:
+            self.execute_query(
+                """
+                UNWIND $conceptos AS row
+                MERGE (con:Concepto {
+                    policlinico: $policlinico,
+                    nombre: row.nombre,
+                    fila: row.fila
+                })
+                SET con.total_general = row.total_general
+                WITH con, row
+                UNWIND row.valores AS v
+                MATCH (g:GBT {policlinico: $policlinico, numero: v.gbt})
+                MERGE (g)-[r:REGISTRA]->(con)
+                SET r.valor = v.valor
+                """,
+                {"policlinico": policlinico, "conceptos": filas_concepto},
+            )
+
+        if filename:
+            self.execute_query(
+                """
+                MERGE (d:Documento {nombre: $filename})
+                SET d.sha256 = $sha256
+                WITH d
+                MATCH (p:Policlinico {nombre: $policlinico})
+                MATCH (per:Periodo {texto: $periodo})
+                MERGE (d)-[:PERTENECE_A]->(p)
+                MERGE (d)-[:REGISTRA_EN]->(per)
+                WITH d
+                MATCH (con:Concepto {policlinico: $policlinico})
+                MERGE (d)-[:CONTIENE]->(con)
+                """,
+                {
+                    "policlinico": policlinico,
+                    "periodo": periodo,
+                    "filename": filename,
+                    "sha256": sha256,
+                },
+            )
+
+        print(
+            f"Grafo v2 insertado: {len(filas_gbt)} GBT, "
+            f"{len(filas_cmf)} CMF, {len(filas_concepto)} conceptos"
+        )
+
+
 neo4j_connection = Neo4jConnection()

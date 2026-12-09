@@ -1,421 +1,390 @@
-import os
 import logging
+import os
+import re
 import time
 
 import pandas as pd
 
 from database.datasets_db import save_dataset
 from database.neo4j import neo4j_connection
+from services.periodo import describir_periodo, extraer_mes_anio_del_nombre
 
 
 class ExcelParseError(Exception):
     """El archivo llegó al servidor pero no tiene la estructura esperada."""
 
 
+_DATA_SHEET = re.compile(r"^CMF\s*(\d+)\s*$", re.IGNORECASE)
+_SUBFILA = re.compile(
+    r"^(<\s*\d+|\d+\s*(-{1,2}|a)\s*\d+|\d+\s*y\s*m[aá]s|\d+\s*y\s*\+|\d+\s*\+|\d+)$",
+    re.IGNORECASE,
+)
+_TRIMESTRE = re.compile(r"^\d+\s*(er|do|ro|to|er\.?)\s*trimestre", re.IGNORECASE)
+_CONTROL = {
+    "CONCEPTOS", "CONCEPTO", "TOTAL GENERAL", "TOTAL", "CONS", "TERR", "DR:", "",
+}
+
+
 def _limpiar_texto(valor):
-    if pd.isna(valor):
+    if valor is None:
         return ""
-
-    texto = str(valor).strip()
-
-    if texto.lower() == "nan":
-        return ""
-
-    return texto
-
-
-def _es_numero(valor):
-    if pd.isna(valor):
-        return False
-
     try:
-        float(valor)
-        return True
-    except (ValueError, TypeError):
-        return False
+        if pd.isna(valor):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    texto = str(valor).strip()
+    return "" if texto.lower() == "nan" else texto
 
 
-def _detectar_columnas_cmf(df, fila_header):
-    """
-    Detecta automáticamente las columnas que representan CMF.
+def _numero(valor):
+    """Convierte un valor de celda a float sin aceptar encabezados ni textos."""
+    if isinstance(valor, bool):
+        return None
+    if isinstance(valor, (int, float)):
+        return float(valor) if valor == valor else None
+    texto = _limpiar_texto(valor).replace(",", ".")
+    if not texto:
+        return None
+    try:
+        return float(texto)
+    except ValueError:
+        return None
 
-    En el archivo actual encontramos:
 
-        CMF 1-10  -> columnas 1-10
-        CMF 11-20 -> columnas 12-21
-        CMF 21-31 -> columnas 23-33
+def _es_subfila(nombre):
+    """Filas de desagregación (edades, trimestres) que no son conceptos propios."""
+    texto = _limpiar_texto(nombre).upper()
+    return bool(_SUBFILA.match(texto)) or bool(_TRIMESTRE.match(texto))
 
-    La función no depende de esas posiciones:
-    lee los encabezados y toma únicamente los encabezados
-    numéricos que representan CMF.
-    """
 
-    cmf_columnas = {}
+def _fila_encabezado(df, limite=60):
+    for fila in range(min(len(df), limite)):
+        if _limpiar_texto(df.iloc[fila, 0]).upper() == "CONCEPTOS":
+            return fila
+    return None
 
-    for col_idx in range(1, df.shape[1]):
-        valor = df.iloc[fila_header, col_idx]
 
-        if not _es_numero(valor):
+def _columnas_cmf(df, fila_header):
+    """Mapea columna -> número de CMF usando los encabezados numéricos 1..31."""
+    columnas = {}
+    for col in range(1, df.shape[1]):
+        valor = _numero(df.iloc[fila_header, col])
+        if valor is None:
+            continue
+        numero = int(valor)
+        if 1 <= numero <= 31 and numero not in columnas.values():
+            columnas[col] = numero
+    return columnas
+
+
+def _policlinico(df):
+    for fila in range(min(len(df), 40)):
+        texto = _limpiar_texto(df.iloc[fila, 0])
+        if texto.upper().startswith("POL."):
+            return texto
+    return "Policlínico no identificado"
+
+
+def _totales_cabecera(df):
+    """Lee las etiquetas TOTAL / CONS / TERR de la primera fila y su valor."""
+    etiquetas = {}
+    for col in range(df.shape[1]):
+        texto = _limpiar_texto(df.iloc[0, col]).upper()
+        if texto not in {"TOTAL", "CONS", "TERR"}:
+            continue
+        valor = None
+        for salto in range(1, 8):
+            if col + salto < df.shape[1]:
+                valor = _numero(df.iloc[0, col + salto])
+                if valor is not None:
+                    break
+        if valor is None:
+            for salto in range(1, 8):
+                if col - salto >= 0:
+                    valor = _numero(df.iloc[0, col - salto])
+                    if valor is not None:
+                        break
+        etiquetas[texto] = valor
+    return etiquetas.get("TOTAL"), etiquetas.get("CONS"), etiquetas.get("TERR")
+
+
+def _parsear_hoja_gbt(df, hoja):
+    """Extrae el total del GBT y la distribución por CMF de una hoja CMF n."""
+    cabecera = _fila_encabezado(df)
+    if cabecera is None or cabecera == 0:
+        return None
+
+    columnas = _columnas_cmf(df, cabecera)
+    if not columnas:
+        return None
+
+    fila_totales = cabecera - 1
+    cmf_totales = {}
+    for col, numero in columnas.items():
+        valor = _numero(df.iloc[fila_totales, col])
+        if valor is not None:
+            cmf_totales[str(numero)] = valor
+
+    total, cons, terr = _totales_cabecera(df)
+    if total is None:
+        total = sum(cmf_totales.values())
+    if cons is None:
+        cons = 0.0
+    if terr is None:
+        terr = 0.0
+
+    return {
+        "numero": int(_DATA_SHEET.match(hoja.strip()).group(1)),
+        "hoja": hoja.strip(),
+        "policlinico": _policlinico(df),
+        "total": total,
+        "cons": cons,
+        "terr": terr,
+        "cmf_totales": cmf_totales,
+    }
+
+
+def _parsear_consolidado(df):
+    """Lee la hoja CONSOLIDADO: una fila por concepto con su total y por GBT."""
+    cabecera = _fila_encabezado(df)
+    if cabecera is None:
+        return []
+
+    columnas_gbt = {}
+    columna_total = None
+    for col in range(1, df.shape[1]):
+        texto = _limpiar_texto(df.iloc[cabecera, col]).upper()
+        if texto in {"TTL / GRAL", "TTL/GRAL", "TTL /GRAL", "TOTAL"}:
+            columna_total = col
+            continue
+        valor = _numero(df.iloc[cabecera, col])
+        if valor is not None and 1 <= int(valor) <= 11:
+            columnas_gbt[col] = int(valor)
+
+    conceptos = []
+    for fila in range(cabecera + 1, len(df)):
+        nombre = _limpiar_texto(df.iloc[fila, 0])
+        if not nombre or nombre.upper() in _CONTROL:
+            continue
+        if nombre.upper().startswith("POL."):
             continue
 
-        numero = int(float(valor))
+        total = _numero(df.iloc[fila, columna_total]) if columna_total is not None else None
+        valores_gbt = {}
+        for col, gbt in columnas_gbt.items():
+            valor = _numero(df.iloc[fila, col])
+            if valor is not None:
+                valores_gbt[str(gbt)] = valor
+        if total is None:
+            total = sum(valores_gbt.values())
 
-        # Solo consideramos CMF del 1 al 31.
-        if 1 <= numero <= 31:
-            cmf_columnas[col_idx] = f"CMF {numero}"
+        conceptos.append({
+            "nombre": nombre,
+            "total_general": total,
+            "gbt_valores": valores_gbt,
+            "fila": fila,
+            "es_subfila": _es_subfila(nombre),
+        })
 
-    return cmf_columnas
-
-
-def _detectar_columnas_ttl(df, fila_header):
-    """
-    Detecta las columnas TTL del bloque.
-
-    El Excel actual tiene TTL en:
-        - TTL después de CMF 1-10
-        - TTL después de CMF 11-20
-        - TTL después de CMF 21-31
-        - TTL / GRAL como total general
-    """
-
-    ttl_columnas = []
-
-    for col_idx in range(df.shape[1]):
-        valor = _limpiar_texto(df.iloc[fila_header, col_idx]).upper()
-
-        if valor == "TTL":
-            ttl_columnas.append(col_idx)
-
-    return ttl_columnas
+    return conceptos
 
 
-def _extraer_valor_seguro(df, fila, columna):
-    """
-    Extrae un valor numérico sin intentar convertir encabezados
-    o textos arbitrarios a float.
-    """
+def _formatear_numero(valor):
+    if valor is None:
+        return "S/D"
+    if abs(valor - round(valor)) < 0.001:
+        return f"{int(round(valor)):,}".replace(",", ".")
+    return f"{valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
-    valor = df.iloc[fila, columna]
 
-    if pd.isna(valor):
-        return None
+_RESUMEN_CONSOLIDADO = re.compile(
+    r"^(total|en consulta|faltan|meta|%|grafico|indicador|dr\.?\b)",
+    re.IGNORECASE,
+)
 
-    if isinstance(valor, str):
-        valor = valor.strip()
 
-        if not valor:
-            return None
+def _generar_contexto(doc):
+    """Resumen compacto y fiel del dataset para el prompt del LLM."""
+    periodo = doc.get("periodo", {})
+    lineas = [
+        "--- RESUMEN DE DATOS MÉDICOS ---",
+        f"Archivo: {doc.get('filename', 'S/D')}",
+        f"Periodo: {periodo.get('texto', 'S/D')}",
+        f"Policlínico: {doc.get('policlinico', 'S/D')}",
+        (
+            "Total general: "
+            f"{_formatear_numero(doc.get('total_general'))} actividades "
+            f"(consultorio {_formatear_numero(doc.get('total_cons'))}, "
+            f"terreno {_formatear_numero(doc.get('total_terr'))})"
+        ),
+        "GBT: " + ", ".join(
+            f"GBT {g['numero']} = {_formatear_numero(g.get('total'))}"
+            for g in doc.get("gbts", [])
+        ),
+        "",
+        "Conceptos y totales del consolidado:",
+    ]
 
-        # Si accidentalmente encontramos un encabezado,
-        # simplemente no lo tratamos como dato.
-        if valor.upper() in {
-            "TTL",
-            "TTL / GRAL",
-            "TERR",
-            "CONCEPTOS"
-        }:
-            return None
+    for concepto in doc.get("conceptos", []):
+        nombre = (concepto.get("nombre") or "").strip()
+        if concepto.get("es_subfila") or not nombre:
+            continue
+        if len(nombre) > 90 or _RESUMEN_CONSOLIDADO.match(nombre):
+            continue
+        lineas.append(
+            f"- {nombre} (fila {concepto.get('fila')}): "
+            f"{_formatear_numero(concepto.get('total_general'))}"
+        )
 
+    ranking = doc.get("ranking_cmf", [])[:15]
+    if ranking:
+        lineas.append("")
+        lineas.append("CMF con más actividades:")
+        for item in ranking:
+            lineas.append(
+                f"- GBT {item['gbt']} / CMF {item['cmf']}: {_formatear_numero(item['total'])}"
+            )
+
+    lineas.append("")
+    lineas.append("--- FIN DEL CONTEXTO ---")
+    return "\n".join(lineas)
+
+
+def _insertar_en_neo4j(doc, sha256):
+    """Intento best-effort: el chat ya no depende de Neo4j para responder."""
     try:
-        return float(valor)
-    except (ValueError, TypeError):
-        return None
-
-
-def _buscar_polyclinico(df, fila_actual, policlinico_actual):
-    """
-    Busca si una fila contiene el nombre del policlínico.
-    """
-
-    texto = _limpiar_texto(df.iloc[fila_actual, 0])
-
-    if texto.upper().startswith("POL."):
-        return texto
-
-    return policlinico_actual
-
-
-def parse_and_insert_consolidado(file_path, documento_nombre=None, sha256=None):
-    started_at = time.perf_counter()
-    try:
-        # ---------------------------------------------------------
-        # 1. Leer Excel
-        # ---------------------------------------------------------
-
-        extension = os.path.splitext(file_path)[1].lower()
-        # xlrd solo lee el formato binario .xls; los .xlsx necesitan openpyxl.
-        engine = "xlrd" if extension == ".xls" else "openpyxl"
-
-        df = pd.read_excel(
-            file_path,
-            header=None,
-            engine=engine
-        )
-
-        if df.empty:
-            raise ExcelParseError("El Excel está vacío o no contiene hojas con datos.")
-
-        logging.info(
-            "Excel leído | archivo=%s | motor=%s | filas=%d | columnas=%d",
-            documento_nombre or os.path.basename(file_path),
-            engine,
-            df.shape[0],
-            df.shape[1],
-        )
-
-        # ---------------------------------------------------------
-        # 2. Detectar todos los bloques CONCEPTOS
-        # ---------------------------------------------------------
-
-        bloques = []
-
-        for fila in range(len(df)):
-            valor = _limpiar_texto(df.iloc[fila, 0]).upper()
-
-            if valor == "CONCEPTOS":
-                bloques.append(fila)
-
-        if not bloques:
-            raise ExcelParseError(
-                "No se encontró la fila 'CONCEPTOS'. Verifica que el archivo sea el consolidado esperado."
-            )
-
-        print(f"Bloques CONCEPTOS encontrados: {len(bloques)}")
-
-        # ---------------------------------------------------------
-        # 3. Policlinico
-        # ---------------------------------------------------------
-
-        policlinico = ""
-
-        for fila in range(bloques[0], -1, -1):
-            texto = _limpiar_texto(df.iloc[fila, 0])
-
-            if texto.upper().startswith("POL."):
-                policlinico = texto
-                break
-
-        if not policlinico:
-            policlinico = "Policlínico no identificado"
-
-        print(f"Policlínico detectado: {policlinico}")
-
-        # ---------------------------------------------------------
-        # 4. Procesar bloques
-        # ---------------------------------------------------------
-
-        conceptos = []
-
-        for indice_bloque, fila_header in enumerate(bloques):
-
-            # Actualizar policlínico si existe uno nuevo antes del bloque.
-            for fila_busqueda in range(fila_header, -1, -1):
-                texto = _limpiar_texto(df.iloc[fila_busqueda, 0])
-
-                if texto.upper().startswith("POL."):
-                    policlinico = texto
-                    break
-
-            # Detectar CMF de este bloque.
-            cmf_columnas = _detectar_columnas_cmf(
-                df,
-                fila_header
-            )
-
-            ttl_columnas = _detectar_columnas_ttl(
-                df,
-                fila_header
-            )
-
-            print(
-                f"Bloque {indice_bloque + 1}: "
-                f"fila {fila_header}, "
-                f"CMF detectados: {len(cmf_columnas)}, "
-                f"TTL: {ttl_columnas}"
-            )
-
-            # -----------------------------------------------------
-            # Determinar dónde termina el bloque
-            # -----------------------------------------------------
-
-            if indice_bloque + 1 < len(bloques):
-                fila_fin = bloques[indice_bloque + 1]
-            else:
-                fila_fin = len(df)
-
-            # -----------------------------------------------------
-            # Procesar filas del bloque
-            # -----------------------------------------------------
-
-            for fila in range(fila_header + 1, fila_fin):
-
-                nombre = _limpiar_texto(df.iloc[fila, 0])
-
-                if not nombre:
-                    continue
-
-                # Evitar filas administrativas que puedan aparecer
-                # dentro del bloque.
-                nombre_upper = nombre.upper()
-
-                if nombre_upper.startswith("POL."):
-                    continue
-
-                if nombre_upper in {
-                    "DR:",
-                    "CONCEPTOS"
-                }:
-                    continue
-
-                registros = {}
-
-                # -------------------------------------------------
-                # Extraer CMF
-                # -------------------------------------------------
-
-                for col_idx, cmf_nombre in cmf_columnas.items():
-
-                    valor = _extraer_valor_seguro(
-                        df,
-                        fila,
-                        col_idx
-                    )
-
-                    if valor is not None:
-                        registros[cmf_nombre] = valor
-
-                # -------------------------------------------------
-                # Extraer TTL / total general
-                # -------------------------------------------------
-
-                total_general = None
-
-                # Preferimos TTL / GRAL.
-                for col_idx in range(df.shape[1]):
-                    encabezado = _limpiar_texto(
-                        df.iloc[fila_header, col_idx]
-                    ).upper()
-
-                    if encabezado == "TTL / GRAL":
-                        total_general = _extraer_valor_seguro(
-                            df,
-                            fila,
-                            col_idx
-                        )
-                        break
-
-                # Si no existe TTL / GRAL, usamos el último TTL.
-                if total_general is None and ttl_columnas:
-                    total_general = _extraer_valor_seguro(
-                        df,
-                        fila,
-                        ttl_columnas[-1]
-                    )
-
-                # -------------------------------------------------
-                # Guardar concepto
-                # -------------------------------------------------
-
-                conceptos.append({
-                    "nombre": nombre,
-                    "total_general": total_general,
-                    "registros": registros,
-                    "tipo": "Concepto"
-                })
-
-        # ---------------------------------------------------------
-        # 5. Comprobar que obtuvimos datos
-        # ---------------------------------------------------------
-
-        if not conceptos:
-            raise ExcelParseError(
-                "No se pudieron extraer conceptos del Excel. Revisa que las columnas CMF y la fila CONCEPTOS estén presentes."
-            )
-
-        # Obtener todos los CMF realmente encontrados.
-        cmfs_encontrados = set()
-
-        for concepto in conceptos:
-            cmfs_encontrados.update(
-                concepto.get("registros", {}).keys()
-            )
-
-        cmfs = sorted(
-            cmfs_encontrados,
-            key=lambda x: int(x.split()[-1])
-        )
-
-        print(
-            f"Conceptos extraídos: {len(conceptos)}"
-        )
-
-        print(
-            f"CMF encontrados: {len(cmfs)} -> {cmfs}"
-        )
-
-        # ---------------------------------------------------------
-        # 6. Crear documento
-        # ---------------------------------------------------------
-
-        doc = {
-            "filename": (
-                documento_nombre
-                or os.path.basename(file_path)
-            ),
-            "policlinico": policlinico,
-            "cmfs": cmfs,
-            "conceptos": conceptos,
-        }
-
-        # ---------------------------------------------------------
-        # 7. Guardar MongoDB
-        # ---------------------------------------------------------
-
-        save_dataset(doc, sha256=sha256)
-
-        logging.info(
-            "Dataset guardado en MongoDB | archivo=%s | conceptos=%d | cmfs=%d",
-            doc["filename"],
-            len(conceptos),
-            len(cmfs),
-        )
-
-        # ---------------------------------------------------------
-        # 8. Guardar Neo4j
-        # ---------------------------------------------------------
-
-        neo4j_started_at = time.perf_counter()
-        neo4j_connection.insert_medical_graph(
+        neo4j_connection.insert_dataset_v2(
             policlinico=doc["policlinico"],
-            cmfs=doc["cmfs"],
-            conceptos=doc["conceptos"],
+            periodo=doc["periodo"]["texto"],
+            gbts=doc["gbts"],
+            conceptos=[
+                c for c in doc["conceptos"] if not c.get("es_subfila")
+            ],
             filename=doc["filename"],
             sha256=sha256,
         )
+    except Exception as exc:  # Neo4j es opcional para el funcionamiento del chat
+        logging.warning(
+            "No se pudo escribir el grafo Neo4j (el dataset queda en MongoDB): %s",
+            exc,
+        )
+
+
+def parse_and_insert_consolidado(file_path, documento_nombre=None, sha256=None, force=False):
+    """Lee el libro completo, guarda el dataset estructurado y siembra Neo4j."""
+    started_at = time.perf_counter()
+    nombre = documento_nombre or os.path.basename(file_path)
+
+    try:
+        extension = os.path.splitext(file_path)[1].lower()
+        engine = "xlrd" if extension == ".xls" else "openpyxl"
+        libro = pd.ExcelFile(file_path, engine=engine)
+
+        hojas_datos = [
+            hoja for hoja in libro.sheet_names
+            if _DATA_SHEET.match(str(hoja).strip())
+        ]
+        if not hojas_datos:
+            raise ExcelParseError(
+                "No se encontraron hojas 'CMF n'. Verifica que el archivo sea el registro esperado."
+            )
+
+        gbts = []
+        for hoja in hojas_datos:
+            gbt = _parsear_hoja_gbt(libro.parse(hoja, header=None), hoja)
+            if gbt is not None:
+                gbts.append(gbt)
+
+        if not gbts:
+            raise ExcelParseError(
+                "Las hojas 'CMF n' no contienen la fila 'CONCEPTOS' ni los totales por CMF."
+            )
+
+        conceptos = []
+        if "CONSOLIDADO" in [str(h).strip() for h in libro.sheet_names]:
+            hoja_consolidado = next(
+                h for h in libro.sheet_names if str(h).strip() == "CONSOLIDADO"
+            )
+            conceptos = _parsear_consolidado(libro.parse(hoja_consolidado, header=None))
+
+        if not conceptos and not any(g["cmf_totales"] for g in gbts):
+            raise ExcelParseError(
+                "No se pudieron extraer conceptos ni totales del libro. Revisa su estructura."
+            )
+
+        mes, anio = extraer_mes_anio_del_nombre(nombre)
+        periodo = {
+            "mes": mes,
+            "anio": anio,
+            "texto": describir_periodo(mes, anio),
+        }
+
+        policlinico = next(
+            (g["policlinico"] for g in gbts if g["policlinico"] != "Policlínico no identificado"),
+            "Policlínico no identificado",
+        )
+
+        total_general = sum(g["total"] for g in gbts)
+        total_cons = sum(g["cons"] for g in gbts)
+        total_terr = sum(g["terr"] for g in gbts)
+
+        ranking = sorted(
+            (
+                {"gbt": g["numero"], "cmf": int(numero), "total": valor}
+                for g in gbts
+                for numero, valor in g["cmf_totales"].items()
+            ),
+            key=lambda item: item["total"],
+            reverse=True,
+        )
+
+        doc = {
+            "schema_version": 2,
+            "filename": nombre,
+            "sha256": sha256,
+            "periodo": periodo,
+            "policlinico": policlinico,
+            "total_general": total_general,
+            "total_cons": total_cons,
+            "total_terr": total_terr,
+            "gbts": [
+                {
+                    "numero": g["numero"],
+                    "hoja": g["hoja"],
+                    "total": g["total"],
+                    "cons": g["cons"],
+                    "terr": g["terr"],
+                    "cmf_totales": g["cmf_totales"],
+                }
+                for g in gbts
+            ],
+            "ranking_cmf": ranking,
+            "conceptos": conceptos,
+            "cmfs": [f"CMF {n}" for n in sorted(
+                {int(num) for g in gbts for num in g["cmf_totales"]}
+            )],
+        }
+        doc["contexto"] = _generar_contexto(doc)
+
+        save_dataset(doc, sha256=sha256, replace=force)
+        _insertar_en_neo4j(doc, sha256)
 
         logging.info(
-            "Grafo médico guardado en Neo4j | archivo=%s | duracion=%.2fs | total=%.2fs",
-            doc["filename"],
-            time.perf_counter() - neo4j_started_at,
+            "Dataset v2 guardado | archivo=%s | periodo=%s | gbts=%d | conceptos=%d | total=%s | duracion=%.2fs",
+            nombre,
+            periodo["texto"],
+            len(gbts),
+            len(conceptos),
+            _formatear_numero(total_general),
             time.perf_counter() - started_at,
         )
-
         return True
 
-    except ExcelParseError as e:
-        logging.warning(
-            "Excel rechazado | archivo=%s | motivo=%s",
-            documento_nombre or os.path.basename(file_path),
-            e,
-        )
+    except ExcelParseError:
         raise
-    except Exception as e:
-        logging.exception(
-            "Error parseando el Excel %s (%s): %s",
-            documento_nombre or os.path.basename(file_path),
-            type(e).__name__,
-            e,
-        )
+    except Exception as exc:
+        logging.exception("Error parseando el Excel %s: %s", nombre, exc)
         raise ExcelParseError(
             "No se pudo leer el Excel. Verifica que no esté dañado y que sea un archivo .xls o .xlsx válido."
-        ) from e
+        ) from exc

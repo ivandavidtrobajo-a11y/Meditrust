@@ -1,3 +1,8 @@
+from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
 from fastapi import FastAPI, File, Form, UploadFile, HTTPException, Depends, status
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,6 +20,8 @@ import time
 from services.parser import ExcelParseError, parse_and_insert_consolidado
 from services.prompt import build_prompt
 from services.llm_service import LLMService
+from services.periodo import extraer_mes_anio_del_nombre
+from services.analytics import construir_contexto_dataset, responder_pregunta
 from database.datasets_db import save_dataset, get_latest_dataset, save_document_node, list_document_nodes, delete_document_node
 from database.mongodb import get_db
 from services.auth_service import (
@@ -26,7 +33,6 @@ from services.email_service import send_reset_email
 
 import secrets
 import pandas as pd
-from pathlib import Path
 from datetime import datetime, timezone
 from io import BytesIO
 from starlette.concurrency import run_in_threadpool
@@ -35,7 +41,6 @@ from pymongo.errors import DuplicateKeyError
 from bson import ObjectId
 from bson.errors import InvalidId
 from PIL import Image, UnidentifiedImageError
-from dotenv import load_dotenv
 from database.neo4j_schema import create_constraints
 from services.neo4j_selector import select_medical_data
 from services.authorization import (
@@ -64,7 +69,6 @@ from services.incidents import (
     update_incident_status,
 )
 
-load_dotenv()
 try:
     create_constraints()
     logging.info("Esquema de Neo4j inicializado correctamente")
@@ -302,30 +306,6 @@ def _user_to_json(user) -> dict:
             }
         }
     }
-
-
-def extraer_mes_anio_del_nombre(filename: str):
-    filename_lower = filename.lower()
-    meses_map = {
-        "enero": "Ene", "febrero": "Feb", "marzo": "Mar", "abril": "Abr",
-        "mayo": "May", "junio": "Jun", "julio": "Jul", "agosto": "Ago",
-        "septiembre": "Sep", "octubre": "Oct", "noviembre": "Nov", "diciembre": "Dic"
-    }
-    mes_detectado = "Consolidado"
-    for mes_es, mes_abr in meses_map.items():
-        if mes_es in filename_lower:
-            mes_detectado = mes_abr
-            break
-    if mes_detectado == "Consolidado":
-        numeros_mes = re.findall(r"\b\d{2}\b", filename)
-        if numeros_mes:
-            num = int(numeros_mes[0])
-            if 1 <= num <= 12:
-                listado = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
-                mes_detectado = listado[num - 1]
-    anio_match = re.search(r"20\d{2}", filename)
-    anio_detectado = anio_match.group(0) if anio_match else "Actual"
-    return mes_detectado, anio_detectado
 
 
 # ── Auth endpoints ───────────────────────────────────
@@ -1727,6 +1707,42 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
         # La huella del contenido, no el nombre, identifica una subida repetida.
         existing = database.documents.find_one({"sha256": file_hash})
         if existing:
+            dataset = database.datasets.find_one({"sha256": file_hash})
+            needs_upgrade = not dataset or dataset.get("schema_version", 1) < 2
+            stored_path = existing.get("ruta")
+
+            # Un archivo ya subido con el parser antiguo se reindexa sin pedir
+            # al usuario que lo vuelva a subir.
+            if needs_upgrade and stored_path and os.path.isfile(stored_path):
+                try:
+                    parse_success = await run_in_threadpool(
+                        parse_and_insert_consolidado,
+                        stored_path,
+                        existing.get("nombre", original_name),
+                        file_hash,
+                        True,
+                    )
+                except ExcelParseError as exc:
+                    logging.warning(
+                        "No se pudo reindexar el archivo existente %s: %s",
+                        stored_path,
+                        exc,
+                    )
+                    parse_success = False
+                except Exception:
+                    logging.exception("Error reindexando el archivo existente.")
+                    parse_success = False
+
+                if parse_success:
+                    return {
+                        "status": "reindexed",
+                        "duplicate": True,
+                        "reindexed": True,
+                        "filename": existing.get("nombre", original_name),
+                        "sha256": file_hash,
+                        "message": "El archivo ya existía; se regeneró el índice con el nuevo formato y se actualizaron los totales.",
+                    }
+
             return {
                 "status": "duplicate",
                 "duplicate": True,
@@ -1787,11 +1803,6 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
             sha256=file_hash,
         )
 
-        ds = database.datasets.find_one({"sha256": file_hash})
-        if ds and ds.get("conceptos"):
-            contexto = _generar_contexto(ds, original_name)
-            database.datasets.update_one({"_id": ds["_id"]}, {"$set": {"contexto": contexto}})
-
         return {
             "status": "processed",
             "duplicate": False,
@@ -1802,7 +1813,7 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
             "filename": original_name,
             "sha256": file_hash,
             "path": file_path,
-            "message": "Archivo recibido, validado e importado correctamente en MongoDB y Neo4j.",
+            "message": "Archivo recibido, validado e importado correctamente. Los datos ya están disponibles para el chat.",
         }
 
     except HTTPException:
@@ -1811,34 +1822,6 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
         logging.exception("Error al subir/procesar el archivo.")
         raise HTTPException(status_code=500, detail="Error interno al guardar o procesar el archivo.")
 
-
-def _generar_contexto(ds: dict, filename: str) -> str:
-    mes, anio = extraer_mes_anio_del_nombre(filename)
-    lines = []
-    lines.append("--- RESUMEN DE DATOS MÉDICOS ---")
-    lines.append(f"Archivo: {filename}")
-    lines.append(f"Mes: {mes} | Año: {anio}")
-    lines.append(f"Policlínico: {ds.get('policlinico', 'S/D')}")
-    cmfs = ds.get("cmfs", [])
-    lines.append(f"CMFs disponibles: {', '.join(cmfs)}")
-    lines.append("")
-
-    conceptos = ds.get("conceptos", [])
-    lines.append("Conceptos y sus totales generales:")
-    for c in conceptos:
-        lines.append(f"- {c['nombre']}: Total General = {c.get('total_general', 'N/A')}")
-
-    lines.append("")
-    lines.append("Datos detallados por CMF y Concepto:")
-    for c in conceptos:
-        lines.append(f"\n  {c['nombre']}:")
-        registros = c.get("registros", {})
-        for cmf, valor in registros.items():
-            lines.append(f"    {cmf}: {valor}")
-
-    lines.append("")
-    lines.append("--- FIN DEL CONTEXTO ---")
-    return "\n".join(lines)
 
 #_______neo4j_test______________________________________
 @app.get("/neo4j-test")
@@ -1869,8 +1852,9 @@ def dashboard_data(current_user=Depends(get_current_user)):
     if not ds:
         return {"error": "No hay datos cargados"}
 
-    filename = ds.get("filename", "")
-    mes_actual, anio_actual = extraer_mes_anio_del_nombre(filename)
+    periodo = ds.get("periodo") or {}
+    mes_actual = periodo.get("mes") or extraer_mes_anio_del_nombre(ds.get("filename", ""))[0]
+    anio_actual = periodo.get("anio") or extraer_mes_anio_del_nombre(ds.get("filename", ""))[1]
 
     CONCEPTOS_DASHBOARD = [
         "SÍNDROME FEBRIL", "RIESGO PRECONCEPCIONAL", "MUJER EDAD FERTIL",
@@ -1879,9 +1863,51 @@ def dashboard_data(current_user=Depends(get_current_user)):
 
     dashboard = {}
     conceptos = ds.get("conceptos", [])
+
+    if ds.get("schema_version") == 2:
+        for nombre in CONCEPTOS_DASHBOARD:
+            hits = [
+                c for c in conceptos
+                if c.get("nombre") == nombre and not c.get("es_subfila")
+            ]
+            if hits:
+                principal = max(hits, key=lambda c: c.get("total_general") or 0)
+                dashboard[nombre] = [{
+                    "mes": mes_actual,
+                    "anio": anio_actual,
+                    "valor": principal.get("total_general") or 0,
+                }]
+
+        for etiqueta, valor in (
+            ("Total general", ds.get("total_general")),
+            ("Consulta", ds.get("total_cons")),
+            ("Terreno", ds.get("total_terr")),
+        ):
+            dashboard[etiqueta] = [{
+                "mes": mes_actual,
+                "anio": anio_actual,
+                "valor": valor or 0,
+            }]
+
+        dashboard["CMF"] = [{
+            "mes": "Total",
+            "anio": "Activos",
+            "valor": len(ds.get("cmfs", [])),
+        }]
+
+        # El frontend consulta "SINDROME FEBRIL" sin tilde.
+        if "SÍNDROME FEBRIL" in dashboard:
+            dashboard["SINDROME FEBRIL"] = dashboard["SÍNDROME FEBRIL"]
+
+        return dashboard
+
+    # Compatibilidad con datasets del parser anterior.
     for c in conceptos:
-        if c["nombre"] in CONCEPTOS_DASHBOARD:
-            total = sum(v for v in c.get("registros", {}).values() if isinstance(v, (int, float)))
+        if c.get("nombre") in CONCEPTOS_DASHBOARD:
+            total = sum(
+                v for v in c.get("registros", {}).values()
+                if isinstance(v, (int, float))
+            )
             dashboard[c["nombre"]] = [{
                 "mes": mes_actual,
                 "anio": anio_actual,
@@ -1893,6 +1919,9 @@ def dashboard_data(current_user=Depends(get_current_user)):
         "anio": "Activos",
         "valor": len(ds.get("cmfs", [])),
     }]
+
+    if "SÍNDROME FEBRIL" in dashboard:
+        dashboard["SINDROME FEBRIL"] = dashboard["SÍNDROME FEBRIL"]
 
     return dashboard
 #_____generar contexto de neo4j_____
@@ -1924,6 +1953,10 @@ def _generar_contexto_neo4j(resultado: dict, question: str) -> str:
             "No se encontraron registros médicos en Neo4j "
             "que coincidan con la consulta."
         )
+        lines.append(
+            "Usa el contexto del dataset estructurado que aparece arriba; "
+            "no respondas que no hay información si allí están las cifras."
+        )
     else:
         lines.append(f"Registros encontrados: {len(data)}")
         lines.append("")
@@ -1937,11 +1970,10 @@ def _generar_contexto_neo4j(resultado: dict, question: str) -> str:
             lines.append(f"  Valor: {item.get('valor', 'S/D')}")
             lines.append("")
 
-    lines.append(
-        "IMPORTANTE: utiliza los datos proporcionados por Neo4j "
-        "como fuente de información. No inventes valores que no "
-        "aparezcan en los registros."
-    )
+        lines.append(
+            "IMPORTANTE: usa los datos de Neo4j y del dataset como fuente. "
+            "No inventes valores que no aparezcan en ellos."
+        )
 
     lines.append("--- FIN DE DATOS DE NEO4J ---")
 
@@ -1980,10 +2012,42 @@ def _process_question_task(task_id: str, question: str, model: str = None):
             logging.info("Saludo simple detectado; se omite la consulta a Neo4j.")
         else:
             # =====================================================
-            # 1. Consultar Neo4j
+            # 1. Responder con cálculo determinista si es posible
+            # =====================================================
+            #
+            # Totales, porcentajes, rankings y conceptos se calculan en
+            # Python sobre el dataset estructurado de MongoDB. Así el LLM
+            # solo redacta cuando la pregunta no es una agregación conocida
+            # y nunca tiene que inventar aritmética.
+
+            dataset = get_latest_dataset()
+            decision = responder_pregunta(question, dataset=dataset)
+            if decision:
+                TASKS[task_id]["status"] = "finished"
+                TASKS[task_id]["answer"] = decision["answer"]
+                TASKS[task_id]["source"] = "analytics"
+                logging.info(
+                    "Pregunta respondida por analítica | tarea=%s | intent=%s",
+                    task_id,
+                    decision.get("intent"),
+                )
+                return
+
+            # =====================================================
+            # 2. Consultar Neo4j y construir contexto enriquecido
             # =====================================================
 
-            resultado_neo4j = select_medical_data(question)
+            # Neo4j es opcional: si no está disponible, el contexto del
+            # dataset ya calculado sigue permitiendo responder.
+            try:
+                resultado_neo4j = select_medical_data(question)
+            except Exception as exc:
+                logging.warning(
+                    "Neo4j no disponible para esta pregunta; se usa solo el "
+                    "dataset estructurado: %s",
+                    exc,
+                )
+                resultado_neo4j = {"cmf": None, "concepto": None, "data": []}
 
             logging.info(
                 "Consulta Neo4j completada | pregunta=%s | cmf=%s | "
@@ -1994,14 +2058,14 @@ def _process_question_task(task_id: str, question: str, model: str = None):
                 len(resultado_neo4j.get("data", []))
             )
 
-            # =====================================================
-            # 2. Convertir los resultados de Neo4j en contexto
-            # =====================================================
-
             contexto = _generar_contexto_neo4j(
                 resultado_neo4j,
                 question
             )
+
+            contexto_dataset = construir_contexto_dataset(dataset, question)
+            if contexto_dataset:
+                contexto = f"{contexto_dataset}\n\n{contexto}"
 
             # =====================================================
             # 3. Construir prompt médico

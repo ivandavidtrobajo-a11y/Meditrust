@@ -3,16 +3,24 @@ from datetime import datetime
 from database.mongodb import get_db
 
 
-def save_dataset(doc: dict, sha256: str = None) -> str:
+def save_dataset(doc: dict, sha256: str = None, replace: bool = False) -> str:
     database = get_db()
+    doc.pop("_id", None)
     doc["created_at"] = doc.get("created_at", datetime.utcnow())
     if sha256:
         doc["sha256"] = sha256
-        database.datasets.update_one(
-            {"sha256": sha256},
-            {"$setOnInsert": doc},
-            upsert=True,
-        )
+        if replace:
+            database.datasets.update_one(
+                {"sha256": sha256},
+                {"$set": doc},
+                upsert=True,
+            )
+        else:
+            database.datasets.update_one(
+                {"sha256": sha256},
+                {"$setOnInsert": doc},
+                upsert=True,
+            )
         saved = database.datasets.find_one({"sha256": sha256}, {"_id": 1})
         return str(saved["_id"])
     result = database.datasets.insert_one(doc)
