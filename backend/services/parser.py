@@ -253,6 +253,9 @@ def _generar_contexto(doc):
 
 def _insertar_en_neo4j(doc, sha256):
     """Intento best-effort: el chat ya no depende de Neo4j para responder."""
+    if os.getenv("MEDITRUST_MONGOMOCK") == "1":
+        logging.info("Mongomock activo: se omite la escritura en Neo4j.")
+        return
     try:
         neo4j_connection.insert_dataset_v2(
             policlinico=doc["policlinico"],

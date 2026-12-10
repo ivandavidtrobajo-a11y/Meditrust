@@ -69,11 +69,15 @@ from services.incidents import (
     update_incident_status,
 )
 
-try:
-    create_constraints()
-    logging.info("Esquema de Neo4j inicializado correctamente")
-except Exception as e:
-    logging.error(f"Error inicializando Neo4j: {e}")
+if os.getenv("MEDITRUST_MONGOMOCK") == "1":
+    # Sin Neo4j real no tiene sentido esperar los reintentos de conexión.
+    logging.info("Mongomock activo: se omite la inicialización de Neo4j.")
+else:
+    try:
+        create_constraints()
+        logging.info("Esquema de Neo4j inicializado correctamente")
+    except Exception as e:
+        logging.error(f"Error inicializando Neo4j: {e}")
 
 app = FastAPI()
 frontend_build = Path(__file__).resolve().parent.parent / "frontend" / "build"
@@ -129,6 +133,49 @@ if bootstrap_email and bootstrap_password and not db.users.find_one({"email": bo
         role="admin",
     )
     logging.info("Bootstrap administrator created from environment configuration.")
+
+
+def _restaurar_dataset_local():
+    """Recupera el último Excel en modo mongomock.
+
+    La base de desarrollo vive en memoria, así que al reiniciar el backend se
+    perdería el índice del archivo. Como el Excel original queda en UPLOAD_DIR,
+    se vuelve a procesar automáticamente al arrancar.
+    """
+    if os.getenv("MEDITRUST_MONGOMOCK") != "1":
+        return
+
+    try:
+        dataset = get_latest_dataset()
+        if dataset and dataset.get("schema_version") == 2:
+            return
+
+        archivos = [
+            Path(entry.path)
+            for entry in os.scandir(UPLOAD_DIR)
+            if entry.is_file() and entry.name.lower().endswith((".xls", ".xlsx"))
+        ]
+        if not archivos:
+            logging.info(
+                "Mongomock activo sin Excel en %s; sube un archivo para consultar.",
+                UPLOAD_DIR,
+            )
+            return
+
+        archivo = max(archivos, key=lambda ruta: ruta.stat().st_mtime)
+        contenido = archivo.read_bytes()
+        sha256 = hashlib.sha256(contenido).hexdigest()
+
+        nombre = archivo.name
+        prefijo, _, resto = nombre.partition("_")
+        if re.fullmatch(r"[0-9a-f]{12}", prefijo) and resto:
+            nombre = resto
+
+        parse_and_insert_consolidado(str(archivo), nombre, sha256, force=True)
+        save_document_node(nombre, str(archivo), contenido="", sha256=sha256)
+        logging.info("Dataset restaurado al iniciar desde %s.", archivo.name)
+    except Exception:
+        logging.exception("No se pudo restaurar el dataset local al iniciar.")
 
 
 
@@ -205,6 +252,7 @@ def start_capture_analysis_worker():
                 logging.exception("No se pudo crear el índice de deduplicación %s.", index_name)
     except Exception:
         logging.exception("MongoDB no está disponible al iniciar el trabajador; se reintentará desde el proceso.")
+    _restaurar_dataset_local()
     capture_analysis_manager.start()
 
 
@@ -1998,6 +2046,7 @@ def _is_simple_greeting(question: str) -> bool:
 
 def _process_question_task(task_id: str, question: str, model: str = None):
     TASKS[task_id]["status"] = "running"
+    dataset = None
 
     try:
         # Los saludos simples no necesitan consultar Neo4j ni construir
@@ -2082,15 +2131,38 @@ def _process_question_task(task_id: str, question: str, model: str = None):
 
         effective_model = model or llm_service.get_default_model()
 
-        respuesta = llm_service.chat(
-            effective_model,
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt_text
-                }
-            ]
-        )
+        try:
+            respuesta = llm_service.chat(
+                effective_model,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": prompt_text
+                    }
+                ]
+            )
+        except Exception:
+            logging.exception(
+                "El modelo de lenguaje no está disponible; se responde con "
+                "el resumen determinista del dataset."
+            )
+            dataset = get_latest_dataset()
+            fallback = (
+                responder_pregunta("resumen general de los datos", dataset)
+                if dataset
+                else None
+            )
+            TASKS[task_id]["status"] = "finished"
+            TASKS[task_id]["source"] = "analytics_fallback"
+            TASKS[task_id]["answer"] = (
+                fallback["answer"]
+                if fallback
+                else (
+                    "No hay datos cargados todavía. Sube el registro diario "
+                    "en Excel para poder responder con las cifras del periodo."
+                )
+            )
+            return
 
         # =====================================================
         # 5. Extraer respuesta
@@ -2103,6 +2175,25 @@ def _process_question_task(task_id: str, question: str, model: str = None):
             "content",
             str(respuesta)
         )
+
+        # El modelo a veces ignora el contexto y contesta que no hay datos.
+        # Si el dataset está cargado, se reemplaza por el resumen calculado.
+        texto_modelo = answer_text.lower()
+        frases_sin_datos = (
+            "no tengo informaci",
+            "no dispongo de informaci",
+            "no cuento con informaci",
+            "no hay informaci",
+        )
+        if dataset and any(frase in texto_modelo for frase in frases_sin_datos):
+            fallback = responder_pregunta("resumen general de los datos", dataset)
+            if fallback:
+                logging.info(
+                    "El modelo dijo que no había datos; se usa el resumen "
+                    "determinista del dataset."
+                )
+                answer_text = fallback["answer"]
+                TASKS[task_id]["source"] = "analytics_fallback"
 
         # =====================================================
         # 6. Guardar resultado

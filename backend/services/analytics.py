@@ -266,6 +266,78 @@ def _respuesta_ranking_gbt(ds):
     return texto
 
 
+def _top_conceptos(ds, limite=5):
+    """Conceptos con mayor total, sin contar subfilas ni filas de cierre."""
+    vistos = {}
+    for concepto in ds.get("conceptos", []):
+        if concepto.get("es_subfila"):
+            continue
+        nombre = (concepto.get("nombre") or "").strip()
+        if not nombre or len(nombre) > 90 or _RESUMEN.match(nombre):
+            continue
+        total = concepto.get("total_general") or 0
+        if total <= 0:
+            continue
+        clave = normalizar(nombre)
+        actual = vistos.get(clave)
+        if actual is None or total > (actual.get("total_general") or 0):
+            vistos[clave] = concepto
+    return sorted(
+        vistos.values(),
+        key=lambda c: c.get("total_general") or 0,
+        reverse=True,
+    )[:limite]
+
+
+def _respuesta_top_conceptos(ds, limite=5):
+    tops = _top_conceptos(ds, limite)
+    if not tops:
+        return None
+    return _prefijo(ds) + "los conceptos con más casos fueron: " + "; ".join(
+        f"{c['nombre']} ({formatear(c.get('total_general'))})" for c in tops
+    ) + "."
+
+
+def _respuesta_resumen(ds):
+    total = ds.get("total_general")
+    cons = ds.get("total_cons") or 0
+    terr = ds.get("total_terr") or 0
+    lineas = [
+        f"Resumen de {_periodo(ds)} ({ds.get('policlinico', 'S/D')}):",
+        (
+            f"- Total general: {formatear(total)} actividades "
+            f"({formatear(cons)} de consultorio y {formatear(terr)} de terreno)."
+        ),
+    ]
+
+    gbts = sorted(
+        ds.get("gbts", []), key=lambda g: g.get("total") or 0, reverse=True
+    )
+    if gbts:
+        lineas.append(
+            f"- GBT con más actividades: GBT {gbts[0]['numero']} "
+            f"con {formatear(gbts[0].get('total'))}."
+        )
+
+    ranking = ds.get("ranking_cmf") or []
+    if ranking:
+        principal = ranking[0]
+        lineas.append(
+            f"- CMF con más actividades: CMF {principal['cmf']} del GBT "
+            f"{principal['gbt']} con {formatear(principal['total'])}."
+        )
+
+    tops = _top_conceptos(ds, 5)
+    if tops:
+        lineas.append(
+            "- Conceptos con más casos: " + "; ".join(
+                f"{c['nombre']} ({formatear(c.get('total_general'))})"
+                for c in tops
+            ) + "."
+        )
+    return "\n".join(lineas)
+
+
 def _respuesta_ranking_cmf(ds, limite=5):
     ranking = ds.get("ranking_cmf") or []
     if not ranking:
@@ -378,6 +450,16 @@ def responder_pregunta(pregunta, dataset=None):
 
     if "policlinico" in p:
         return {"answer": _respuesta_periodo(ds), "intent": "policlinico"}
+
+    if re.search(r"\b(resumen|resumir|panorama|vision general)\b", p):
+        return {"answer": _respuesta_resumen(ds), "intent": "resumen"}
+
+    if re.search(
+        r"\b(top|principales|mas (frecuentes|comunes|casos|altos))\b", p
+    ) and re.search(r"\b(conceptos?|indicadores?|enfermedades?|diagnosticos?)\b", p):
+        respuesta = _respuesta_top_conceptos(ds)
+        if respuesta:
+            return {"answer": respuesta, "intent": "top_conceptos"}
 
     conceptos = _detectar_conceptos(ds, p)
     if conceptos:
