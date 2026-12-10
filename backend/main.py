@@ -178,6 +178,49 @@ def _restaurar_dataset_local():
         logging.exception("No se pudo restaurar el dataset local al iniciar.")
 
 
+def _reindexar_dataset_antiguo(dataset=None) -> bool:
+    """Regenera con el parser v2 un dataset guardado con el esquema antiguo.
+
+    Devuelve True si el dataset ya estaba actualizado o si se pudo reindexar.
+    En despliegues con disco efímero el Excel puede haber desaparecido; en ese
+    caso devuelve False y el chat pide volver a subirlo.
+    """
+    try:
+        dataset = dataset or get_latest_dataset()
+        if not dataset:
+            return False
+        if dataset.get("schema_version", 1) >= 2:
+            return True
+
+        sha256 = dataset.get("sha256")
+        if not sha256:
+            return False
+
+        documentos = get_db().documents
+        documento = documentos.find_one({"sha256": sha256})
+        ruta = (documento or {}).get("ruta")
+
+        if not ruta or not os.path.isfile(ruta):
+            logging.warning(
+                "Dataset antiguo sin archivo disponible (sha256=%s); hay que "
+                "volver a subir el Excel para actualizarlo.",
+                sha256,
+            )
+            return False
+
+        parse_and_insert_consolidado(
+            ruta,
+            (documento or {}).get("nombre", os.path.basename(ruta)),
+            sha256,
+            force=True,
+        )
+        logging.info("Dataset antiguo reindexado con el parser v2 desde %s.", ruta)
+        return True
+    except Exception:
+        logging.exception("No se pudo reindexar el dataset antiguo.")
+        return False
+
+
 
 
 @app.on_event("startup")
@@ -253,6 +296,7 @@ def start_capture_analysis_worker():
     except Exception:
         logging.exception("MongoDB no está disponible al iniciar el trabajador; se reintentará desde el proceso.")
     _restaurar_dataset_local()
+    _reindexar_dataset_antiguo()
     capture_analysis_manager.start()
 
 
@@ -938,6 +982,30 @@ def root():
 def health_check():
     """Comprobación básica del proceso API; no sustituye una prueba de conexión a cada servicio."""
     return {"status": "ok", "service": "meditrust-api"}
+
+
+@app.get("/version")
+def version_check():
+    """Permite comprobar desde fuera qué revisión sirve el despliegue actual."""
+    commit = (
+        os.getenv("RENDER_GIT_COMMIT")
+        or os.getenv("GIT_COMMIT")
+        or os.getenv("COMMIT_SHA")
+        or "local"
+    )
+    try:
+        dataset = get_latest_dataset()
+        dataset_loaded = bool(dataset)
+        dataset_schema = dataset.get("schema_version", 1) if dataset else None
+    except Exception:
+        dataset_loaded = False
+        dataset_schema = None
+    return {
+        "service": "meditrust-api",
+        "commit": commit[:12],
+        "dataset_loaded": dataset_loaded,
+        "dataset_schema": dataset_schema,
+    }
 
 
 CAPTURE_UPLOAD_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,120}$")
@@ -1760,12 +1828,43 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
             stored_path = existing.get("ruta")
 
             # Un archivo ya subido con el parser antiguo se reindexa sin pedir
-            # al usuario que lo vuelva a subir.
-            if needs_upgrade and stored_path and os.path.isfile(stored_path):
+            # al usuario que vuelva a subirlo. En Render el disco es efímero,
+            # así que si el Excel ya no existe se usa la copia que acaba de
+            # llegar en esta misma petición.
+            if needs_upgrade:
+                ruta_indexado = (
+                    stored_path
+                    if stored_path and os.path.isfile(stored_path)
+                    else None
+                )
+
+                if not ruta_indexado:
+                    stored_name = f"{file_hash[:12]}_{original_name}"
+                    file_path = os.path.abspath(
+                        os.path.join(UPLOAD_DIR, stored_name)
+                    )
+                    if os.path.commonpath([UPLOAD_DIR, file_path]) != UPLOAD_DIR:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Nombre de archivo no válido.",
+                        )
+                    with open(file_path, "wb") as output:
+                        output.write(file_bytes)
+                    database.documents.update_one(
+                        {"_id": existing["_id"]},
+                        {
+                            "$set": {
+                                "ruta": file_path,
+                                "nombre": existing.get("nombre", original_name),
+                            }
+                        },
+                    )
+                    ruta_indexado = file_path
+
                 try:
                     parse_success = await run_in_threadpool(
                         parse_and_insert_consolidado,
-                        stored_path,
+                        ruta_indexado,
                         existing.get("nombre", original_name),
                         file_hash,
                         True,
@@ -1773,7 +1872,7 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
                 except ExcelParseError as exc:
                     logging.warning(
                         "No se pudo reindexar el archivo existente %s: %s",
-                        stored_path,
+                        ruta_indexado,
                         exc,
                     )
                     parse_success = False
@@ -2070,6 +2169,39 @@ def _process_question_task(task_id: str, question: str, model: str = None):
             # y nunca tiene que inventar aritmética.
 
             dataset = get_latest_dataset()
+
+            if not dataset:
+                TASKS[task_id]["status"] = "finished"
+                TASKS[task_id]["source"] = "sin_dataset"
+                TASKS[task_id]["answer"] = (
+                    "No hay datos cargados todavía. Sube el registro diario en "
+                    "Excel para poder responder con las cifras del periodo."
+                )
+                logging.info(
+                    "Pregunta sin dataset cargado | tarea=%s", task_id
+                )
+                return
+
+            if dataset.get("schema_version", 1) < 2:
+                if _reindexar_dataset_antiguo(dataset):
+                    dataset = get_latest_dataset()
+                else:
+                    TASKS[task_id]["status"] = "finished"
+                    TASKS[task_id]["source"] = "dataset_antiguo"
+                    TASKS[task_id]["answer"] = (
+                        "Los datos cargados están en un formato anterior y no "
+                        "puedo calcular las cifras con fiabilidad. Vuelve a "
+                        "subir el mismo archivo Excel en la sección de carga: "
+                        "se reindexará automáticamente y el chat responderá con "
+                        "los totales correctos."
+                    )
+                    logging.info(
+                        "Dataset antiguo sin archivo disponible; se pide volver "
+                        "a subir el Excel | tarea=%s",
+                        task_id,
+                    )
+                    return
+
             decision = responder_pregunta(question, dataset=dataset)
             if decision:
                 TASKS[task_id]["status"] = "finished"
