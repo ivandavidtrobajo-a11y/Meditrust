@@ -1005,6 +1005,12 @@ def version_check():
         "commit": commit[:12],
         "dataset_loaded": dataset_loaded,
         "dataset_schema": dataset_schema,
+        "neo4j_configured": bool(
+            os.getenv("NEO4J_URI")
+            and os.getenv("NEO4J_USERNAME")
+            and os.getenv("NEO4J_PASSWORD")
+        ),
+        "chat_uses_neo4j_for_numbers": False,
     }
 
 

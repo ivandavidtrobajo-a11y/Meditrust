@@ -77,7 +77,9 @@ SINONIMOS = [
     ("fiebre", "SÍNDROME FEBRIL"),
     ("hipertension arterial", "HIPERTENSION  ARTERIAL"),
     ("hipertension", "HIPERTENSION  ARTERIAL"),
-    ("diabetes", "DM"),
+    ("diabetes mellitus", "DIABETES MELLITUS"),
+    ("diabetes", "DIABETES MELLITUS"),
+    ("dm", "DM"),
     ("embarazadas", "1RA CONS  EMBARAZADAS"),
     ("captacion puerpera", "CAPTACION PUERPERA"),
     ("consulta de medicina", "CONSULTA MEDICINA"),
@@ -164,6 +166,41 @@ def _respuesta_conceptos(ds, nombres):
             texto += (
                 " (el mismo nombre aparece en otra sección del consolidado con "
                 f"{valores}; se muestra el valor principal)"
+            )
+        partes.append(texto)
+
+    if not partes:
+        return None
+    return _prefijo(ds) + "; ".join(partes) + "."
+
+
+def _respuesta_conceptos_en_gbt(ds, nombres, gbt_numero):
+    """Responde un concepto dentro de un GBT concreto usando gbt_valores."""
+    gbt = _buscar_gbt(ds, gbt_numero)
+    if not gbt:
+        return None
+
+    partes = []
+    for nombre in nombres:
+        hits = [
+            c for c in ds.get("conceptos", [])
+            if normalizar(c.get("nombre")) == normalizar(nombre)
+            and not c.get("es_subfila")
+        ]
+        if not hits:
+            continue
+        principal = max(hits, key=lambda c: c.get("total_general") or 0)
+        valor = (principal.get("gbt_valores") or {}).get(str(gbt_numero))
+        if valor is None:
+            texto = (
+                f"{principal['nombre']}: sin registro en el GBT {gbt_numero} "
+                f"(total general {formatear(principal.get('total_general'))})"
+            )
+        else:
+            texto = (
+                f"{principal['nombre']}: {formatear(valor)} en el GBT "
+                f"{gbt_numero} (total general "
+                f"{formatear(principal.get('total_general'))})"
             )
         partes.append(texto)
 
@@ -386,15 +423,64 @@ def _respuesta_paciente():
     )
 
 
+def _respuesta_medico(ds, pregunta_normalizada):
+    """Aclara que el registro no vincula pacientes con médicos concretos."""
+    base = (
+        "El archivo no contiene datos por médico ni por paciente: es un "
+        "registro agregado por GBT, CMF y concepto, sin nombres ni historia "
+        "clínica. Por eso no puedo decir qué pacientes fueron vistos por un "
+        "médico concreto."
+    )
+
+    conceptos = _detectar_conceptos(ds, pregunta_normalizada)
+    gbt_mencionado = re.search(r"\bgbt\s*(\d+)\b", pregunta_normalizada)
+    if conceptos and gbt_mencionado:
+        numero = int(gbt_mencionado.group(1))
+        partes = []
+        for nombre in conceptos:
+            hits = [
+                c for c in ds.get("conceptos", [])
+                if normalizar(c.get("nombre")) == normalizar(nombre)
+                and not c.get("es_subfila")
+            ]
+            if not hits:
+                continue
+            principal = max(hits, key=lambda c: c.get("total_general") or 0)
+            valor = (principal.get("gbt_valores") or {}).get(str(numero))
+            if valor is not None:
+                partes.append(
+                    f"{principal['nombre']} en el GBT {numero}: "
+                    f"{formatear(valor)}"
+                )
+        if partes:
+            base += (
+                " Lo que sí está en los datos: " + "; ".join(partes) +
+                f" (total general del concepto: "
+                f"{formatear(max(h['total_general'] or 0 for h in hits))})."
+            )
+
+    return base
+
+
 _PACIENTE_INDIVIDUAL = (
     re.compile(r"\b(nombre|identidad|quien|quien fue)\b.{0,30}\bpaciente\b"),
     re.compile(r"\bpaciente\b.{0,30}\b(nombre|diagnostico|diagnosticos)\b"),
     re.compile(r"\bdiagnostico\b.{0,30}\bpaciente\b"),
 )
 
+_MEDICO_PACIENTE = (
+    re.compile(r"\b(medico|médico|doctor|dr\.?)\b.{0,80}\bpacientes?\b"),
+    re.compile(r"\bpacientes?\b.{0,80}\b(medico|médico|doctor|dr\.?)\b"),
+    re.compile(r"\b(vistos?|atendidos?|consultados?)\s+por\s+(el\s+)?(medico|médico|doctor|dr\.?)"),
+)
+
 
 def _es_pregunta_por_paciente(pregunta_normalizada):
     return any(patron.search(pregunta_normalizada) for patron in _PACIENTE_INDIVIDUAL)
+
+
+def _es_pregunta_por_medico(pregunta_normalizada):
+    return any(patron.search(pregunta_normalizada) for patron in _MEDICO_PACIENTE)
 
 
 def responder_pregunta(pregunta, dataset=None):
@@ -414,6 +500,12 @@ def responder_pregunta(pregunta, dataset=None):
     if _es_pregunta_por_paciente(p):
         return {"answer": _respuesta_paciente(), "intent": "paciente_individual"}
 
+    if _es_pregunta_por_medico(p):
+        return {
+            "answer": _respuesta_medico(ds, p),
+            "intent": "medico_paciente",
+        }
+
     tiene_cmf = re.search(r"\bcmf\b", p) is not None
     tiene_gbt = re.search(r"\bgbt\b", p) is not None
     superlativo = re.search(
@@ -421,6 +513,14 @@ def responder_pregunta(pregunta, dataset=None):
     ) is not None
 
     gbt_mencionado = re.search(r"\bgbt\s*(\d+)\b", p)
+    conceptos_mencionados = _detectar_conceptos(ds, p)
+    if gbt_mencionado and conceptos_mencionados:
+        respuesta = _respuesta_conceptos_en_gbt(
+            ds, conceptos_mencionados, int(gbt_mencionado.group(1))
+        )
+        if respuesta:
+            return {"answer": respuesta, "intent": "concepto_en_gbt"}
+
     if gbt_mencionado:
         respuesta = _respuesta_gbt(ds, int(gbt_mencionado.group(1)))
         if respuesta:
