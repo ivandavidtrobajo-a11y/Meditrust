@@ -41,8 +41,6 @@ from pymongo.errors import DuplicateKeyError
 from bson import ObjectId
 from bson.errors import InvalidId
 from PIL import Image, UnidentifiedImageError
-from database.neo4j_schema import create_constraints
-from services.neo4j_selector import select_medical_data
 from services.authorization import (
     require_role,
     require_admin,
@@ -68,16 +66,6 @@ from services.incidents import (
     perform_incident_action,
     update_incident_status,
 )
-
-if os.getenv("MEDITRUST_MONGOMOCK") == "1":
-    # Sin Neo4j real no tiene sentido esperar los reintentos de conexión.
-    logging.info("Mongomock activo: se omite la inicialización de Neo4j.")
-else:
-    try:
-        create_constraints()
-        logging.info("Esquema de Neo4j inicializado correctamente")
-    except Exception as e:
-        logging.error(f"Error inicializando Neo4j: {e}")
 
 app = FastAPI()
 frontend_build = Path(__file__).resolve().parent.parent / "frontend" / "build"
@@ -1005,12 +993,7 @@ def version_check():
         "commit": commit[:12],
         "dataset_loaded": dataset_loaded,
         "dataset_schema": dataset_schema,
-        "neo4j_configured": bool(
-            os.getenv("NEO4J_URI")
-            and os.getenv("NEO4J_USERNAME")
-            and os.getenv("NEO4J_PASSWORD")
-        ),
-        "chat_uses_neo4j_for_numbers": False,
+        "storage_backend": "mongodb",
     }
 
 
@@ -1767,7 +1750,7 @@ async def delete_doc(id: str, current_user=Depends(get_current_user)):
 @app.delete("/admin/uploads/clear")
 def clear_uploaded_files(current_user=Depends(get_current_user)):
     """Vacía /app/uploads y retira sus referencias de la lista de documentos.
-    No elimina datasets históricos de MongoDB ni nodos/relaciones de Neo4j.
+    No elimina los datasets históricos de MongoDB.
     """
     require_admin(current_user)
     upload_root = Path(UPLOAD_DIR).resolve()
@@ -1805,8 +1788,7 @@ def clear_uploaded_files(current_user=Depends(get_current_user)):
         "files_removed": removed_files,
         "document_records_removed": removed_records,
         "historical_datasets_preserved": True,
-        "neo4j_graph_preserved": True,
-        "message": "Carpeta de subidas vaciada. Los datasets históricos y el grafo de Neo4j se conservaron.",
+        "message": "Carpeta de subidas vaciada. Los datasets históricos se conservaron.",
     }
 
 
@@ -1962,7 +1944,6 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
             "stored": True,
             "parsed": True,
             "mongo_saved": True,
-            "neo4j_saved": True,
             "filename": original_name,
             "sha256": file_hash,
             "path": file_path,
@@ -1976,26 +1957,6 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
         raise HTTPException(status_code=500, detail="Error interno al guardar o procesar el archivo.")
 
 
-#_______neo4j_test______________________________________
-@app.get("/neo4j-test")
-def neo4j_test(question: str, current_user=Depends(get_current_user)):
-    require_role(current_user, "medico")
-    try:
-        result = select_medical_data(question)
-
-        return {
-            "success": True,
-            "question": question,
-            "cmf": result.get("cmf"),
-            "concepto": result.get("concepto"),
-            "data": result.get("data", [])
-        }
-
-    except Exception as e:
-        return {
-            "success": False,
-            "error": str(e)
-        }
 # ── Dashboard ────────────────────────────────────────
 
 @app.get("/dashboard")
@@ -2077,60 +2038,6 @@ def dashboard_data(current_user=Depends(get_current_user)):
         dashboard["SINDROME FEBRIL"] = dashboard["SÍNDROME FEBRIL"]
 
     return dashboard
-#_____generar contexto de neo4j_____
-def _generar_contexto_neo4j(resultado: dict, question: str) -> str:
-    """
-    Convierte los resultados obtenidos desde Neo4j
-    en un contexto compacto para el LLM.
-    """
-
-    cmf = resultado.get("cmf")
-    concepto = resultado.get("concepto")
-    data = resultado.get("data", [])
-
-    lines = []
-
-    lines.append("--- DATOS MÉDICOS OBTENIDOS DESDE NEO4J ---")
-    lines.append(f"Pregunta: {question}")
-
-    if cmf:
-        lines.append(f"CMF solicitado: {cmf}")
-
-    if concepto:
-        lines.append(f"Concepto solicitado: {concepto}")
-
-    lines.append("")
-
-    if not data:
-        lines.append(
-            "No se encontraron registros médicos en Neo4j "
-            "que coincidan con la consulta."
-        )
-        lines.append(
-            "Usa el contexto del dataset estructurado que aparece arriba; "
-            "no respondas que no hay información si allí están las cifras."
-        )
-    else:
-        lines.append(f"Registros encontrados: {len(data)}")
-        lines.append("")
-
-        for i, item in enumerate(data, start=1):
-            lines.append(f"Registro {i}:")
-            lines.append(f"  Policlínico: {item.get('policlinico', 'S/D')}")
-            lines.append(f"  CMF: {item.get('cmf', 'S/D')}")
-            lines.append(f"  Concepto: {item.get('concepto', 'S/D')}")
-            lines.append(f"  Tipo: {item.get('tipo', 'S/D')}")
-            lines.append(f"  Valor: {item.get('valor', 'S/D')}")
-            lines.append("")
-
-        lines.append(
-            "IMPORTANTE: usa los datos de Neo4j y del dataset como fuente. "
-            "No inventes valores que no aparezcan en ellos."
-        )
-
-    lines.append("--- FIN DE DATOS DE NEO4J ---")
-
-    return "\n".join(lines)
 
 def _is_simple_greeting(question: str) -> bool:
     """Identifica saludos aislados sin confundirlos con preguntas que los acompañan."""
@@ -2154,16 +2061,16 @@ def _process_question_task(task_id: str, question: str, model: str = None):
     dataset = None
 
     try:
-        # Los saludos simples no necesitan consultar Neo4j ni construir
-        # el contexto médico completo. Se envían al modelo seleccionado
-        # como una interacción conversacional breve.
+        # Los saludos simples no necesitan construir el contexto médico
+        # completo. Se envían al modelo seleccionado como una interacción
+        # conversacional breve.
         if _is_simple_greeting(question):
             prompt_text = (
                 "Responde como un asistente conversacional en español. "
                 "El usuario te está saludando. Contesta de forma breve, "
                 "natural y profesional, e invítalo a realizar una consulta."
             )
-            logging.info("Saludo simple detectado; se omite la consulta a Neo4j.")
+            logging.info("Saludo simple detectado; se omite el contexto del dataset.")
         else:
             # =====================================================
             # 1. Responder con cálculo determinista si es posible
@@ -2221,38 +2128,12 @@ def _process_question_task(task_id: str, question: str, model: str = None):
                 return
 
             # =====================================================
-            # 2. Consultar Neo4j y construir contexto enriquecido
+            # 2. Construir el contexto con el dataset de MongoDB
             # =====================================================
 
-            # Neo4j es opcional: si no está disponible, el contexto del
-            # dataset ya calculado sigue permitiendo responder.
-            try:
-                resultado_neo4j = select_medical_data(question)
-            except Exception as exc:
-                logging.warning(
-                    "Neo4j no disponible para esta pregunta; se usa solo el "
-                    "dataset estructurado: %s",
-                    exc,
-                )
-                resultado_neo4j = {"cmf": None, "concepto": None, "data": []}
-
-            logging.info(
-                "Consulta Neo4j completada | pregunta=%s | cmf=%s | "
-                "concepto=%s | registros=%d",
-                question,
-                resultado_neo4j.get("cmf"),
-                resultado_neo4j.get("concepto"),
-                len(resultado_neo4j.get("data", []))
-            )
-
-            contexto = _generar_contexto_neo4j(
-                resultado_neo4j,
-                question
-            )
-
-            contexto_dataset = construir_contexto_dataset(dataset, question)
-            if contexto_dataset:
-                contexto = f"{contexto_dataset}\n\n{contexto}"
+            contexto = construir_contexto_dataset(dataset, question)
+            if not contexto:
+                contexto = "No hay datos adicionales que coincidan con la pregunta."
 
             # =====================================================
             # 3. Construir prompt médico

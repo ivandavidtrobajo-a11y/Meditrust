@@ -17,11 +17,6 @@ Lista de cosas a instalar y configurar para ejecutar el proyecto en local
   O con Docker (ver docker-compose.yml en este directorio)
   Opcionalmente MongoDB Compass: https://www.mongodb.com/products/tools/compass
   
-- Neo4j (Desktop o servidor)
-  Descargar: https://neo4j.com/download/
-  O con Docker (ver docker-compose.yml en este directorio)
-  Acceso: http://localhost:7474 (user: neo4j, pass: password)
-  
 - Ollama (si vas a usar `gemma3` LLM)
   Descargar: https://ollama.ai
   Después de instalar: ollama pull gemma3
@@ -48,14 +43,14 @@ Opción A: Script automático (RECOMENDADO)
      - Instala Git, Node.js, Python (si faltan)
      - Instala las dependencias npm de Frontend y Node API
      - Prepara el entorno virtual Python e instala dependencias
-     - Te muestra qué instalar manualmente (MongoDB, Neo4j, Ollama)
+     - Te muestra qué instalar manualmente (MongoDB, Ollama)
 
 Opción B: Con Docker (SIMPLIFICADO)
   Si tienes Docker Desktop instalado:
   1. Abre PowerShell en la carpeta `Sistema Medico Frontend`
   2. Ejecuta:
      docker-compose up -d
-  3. Esto inicia MongoDB y Neo4j automáticamente
+  3. Esto inicia MongoDB automáticamente
   4. Luego ejecuta el script de instalación sin Docker:
      powershell -ExecutionPolicy Bypass -File .\install-dependencies.ps1
 
@@ -81,7 +76,7 @@ Opción C: Manual (línea por línea)
   # activar venv si existe
   .\env\Scripts\activate
   pip install -r requirements.txt
-  pip install py2neo ollama
+  pip install ollama
   uvicorn main:app --port 8000
 
 4) Servicios y puertos por defecto
@@ -89,7 +84,6 @@ Opción C: Manual (línea por línea)
 - Node API: 4000 (según .env en `node-api`)
 - React: 3000
 - FastAPI: 8000
-- Neo4j Bolt: 7687
 
 5) Variables de entorno importantes
 - Node API (`node-api/.env`):
@@ -99,10 +93,10 @@ Opción C: Manual (línea por línea)
   APP_URL_API=http://localhost:4000
   PORT=4000
 
-- FastAPI / Neo4j (si usas `backend/backend/database/neo4j.py` env vars):
-  NEO4J_URI=bolt://localhost:7687
-  NEO4J_USER=neo4j
-  NEO4J_PASS=password
+- FastAPI (MongoDB y LLM):
+  MONGODB_URI=mongodb://localhost:27017
+  MONGODB_DB=meditrust
+  # Opcional: proveedor LLM (Gemini, OpenRouter u Ollama)
 
 - Ollama: asegúrate de que `ollama` esté instalado y el modelo `gemma3` descargado/activo si el backend lo requiere.
 
@@ -112,9 +106,8 @@ Si tienes Docker Desktop instalado, simplemente ejecuta desde la raíz `Sistema 
 
 Esto inicia:
 - MongoDB en puerto 27017
-- Neo4j en puertos 7474 (HTTP) y 7687 (Bolt)
 
-Después de esto, omite descargar MongoDB y Neo4j manualmente.
+Después de esto, omite descargar MongoDB manualmente.
 
 Para detener los contenedores:
   docker-compose down
@@ -122,19 +115,12 @@ Para detener los contenedores:
 Para ver los logs:
   docker-compose logs -f
 
-7) Instalación MANUAL de MongoDB y Neo4j (sin Docker)
+7) Instalación MANUAL de MongoDB (sin Docker)
 - MongoDB:
   1. Descargar desde https://www.mongodb.com/try/download/community
   2. Instalar (incluye la opción de MongoDB como servicio Windows)
   3. Verificar que se ejecuta en puerto 27017
   4. Opcionalmente usar MongoDB Compass (https://www.mongodb.com/products/tools/compass) para administración
-
-- Neo4j:
-  1. Descargar Neo4j Desktop desde https://neo4j.com/download/
-  2. Instalar y ejecutar
-  3. Crear una base de datos
-  4. Verificar que Bolt esté en puerto 7687
-  5. Acceder a http://localhost:7474 con user: neo4j, pass: password
 
 8) Notas y comprobaciones
 
@@ -144,11 +130,6 @@ Antes de iniciar con deploy.ps1, asegúrate de:
   - Con Docker: docker-compose up -d && docker ps (verás "mongodb" en la lista)
   - Manual: mongod ejecutándose o MongoDB service iniciado
   - Verificar: mongo --eval "db.stats()" o conectar con MongoDB Compass
-
-✓ Neo4j está corriendo:
-  - Con Docker: docker-compose up -d && docker ps (verás "neo4j" en la lista)
-  - Manual: Neo4j Desktop abierto con instancia creada
-  - Verificar: acceder a http://localhost:7474 (user: neo4j, pass: password)
 
 ✓ Node.js y npm están instalados:
   node --version
@@ -195,7 +176,6 @@ Opción B: Manualmente en ventanas separadas:
   Node API: http://localhost:4000
   FastAPI: http://localhost:8000
   MongoDB: localhost:27017 (conéctate con MongoDB Compass o mongo CLI)
-  Neo4j: http://localhost:7474 (user: neo4j, pass: password)
 
 11) Solucionar problemas comunes
 
@@ -213,9 +193,6 @@ Problema: "ModuleNotFoundError" en FastAPI
 
 Problema: MongoDB connection refused
   Solución: Verifica que MongoDB esté corriendo. Si usas Docker: docker-compose up -d
-
-Problema: Neo4j authentication failed
-  Solución: Verifica que el password sea "password" o cambiar en .env (variable NEO4J_PASS)
 
 Problema: Port already in use (3000, 4000, 8000, etc.)
   Solución: Encuentra el proceso que usa ese puerto:

@@ -57,13 +57,13 @@ if (-not (Test-Path "env")) {
 .\env\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
-pip install py2neo ollama
+pip install ollama
 
 cd ..\..
 
 echo ""
 echo "FASE 6: Iniciar Docker Compose"
-echo "Iniciando MongoDB y Neo4j..."
+echo "Iniciando MongoDB..."
 docker-compose up -d
 
 echo ""
@@ -78,5 +78,4 @@ echo "Acceso:"
 echo "  Frontend:  http://localhost:3000"
 echo "  Node API:  http://localhost:4000"
 echo "  FastAPI:   http://localhost:8000"
-echo "  Neo4j:     http://localhost:7474"
 echo ""

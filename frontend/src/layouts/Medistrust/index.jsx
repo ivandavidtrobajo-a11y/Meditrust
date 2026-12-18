@@ -384,7 +384,7 @@ const handleStopIA = async () => {
       setUploadProgress(percentage);
       if (percentage >= 100) {
         setUploadStatus("processing");
-        setUploadMessage("Archivo recibido. El servidor está importando el Excel en MongoDB y Neo4j; esto puede tardar unos segundos.");
+        setUploadMessage("Archivo recibido. El servidor está importando el Excel en MongoDB; esto puede tardar unos segundos.");
       }
     };
 

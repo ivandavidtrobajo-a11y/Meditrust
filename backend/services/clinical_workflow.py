@@ -63,59 +63,6 @@ def _audit(db, actor_id, action, patient_id=None, details=None):
     })
 
 
-def _sync_assignment_graph(doctor, patient, assignment, active=True):
-    try:
-        from database.neo4j import neo4j_connection
-        neo4j_connection.execute_query(
-            """
-            MERGE (d:Doctor {id: $doctor_id})
-            SET d.name = $doctor_name
-            MERGE (p:Patient {id: $patient_id})
-            SET p.name = $patient_name
-            MERGE (d)-[r:SUPERVISES {assignment_id: $assignment_id}]->(p)
-            SET r.status = $status,
-                r.created_at = $created_at,
-                r.deactivated_at = $deactivated_at
-            """,
-            {
-                "doctor_id": assignment["doctor_id"],
-                "doctor_name": doctor.get("name", ""),
-                "patient_id": assignment["patient_id"],
-                "patient_name": patient.get("name", ""),
-                "assignment_id": assignment["assignment_id"],
-                "status": "active" if active else "inactive",
-                "created_at": assignment["created_at"].isoformat(),
-                "deactivated_at": assignment.get("deactivated_at").isoformat()
-                    if assignment.get("deactivated_at") else None,
-            },
-        )
-    except Exception:
-        logger.exception("No se pudo sincronizar la asignación con Neo4j; MongoDB conserva el estado principal.")
-
-
-def _sync_pregnancy_graph(patient_id, pregnancy):
-    try:
-        from database.neo4j import neo4j_connection
-        neo4j_connection.execute_query(
-            """
-            MERGE (p:Patient {id: $patient_id})
-            MERGE (g:Pregnancy {patient_id: $patient_id})
-            SET g.due_date = $due_date,
-                g.gestational_week = $gestational_week,
-                g.updated_at = $updated_at
-            MERGE (p)-[:HAS_PREGNANCY]->(g)
-            """,
-            {
-                "patient_id": patient_id,
-                "due_date": pregnancy["due_date"],
-                "gestational_week": pregnancy["gestational_week"],
-                "updated_at": pregnancy["updated_at"].isoformat(),
-            },
-        )
-    except Exception:
-        logger.exception("No se pudo sincronizar el embarazo con Neo4j; MongoDB conserva el estado principal.")
-
-
 @router.on_event("startup")
 def ensure_workflow_indexes():
     try:
@@ -225,7 +172,6 @@ def redeem_linking_code(request: LinkCodeRequest, user=Depends(get_current_user)
         raise
     _audit(db, patient_id, "doctor_patient_assignment.created", patient_id,
            {"doctor_id": code_record["doctor_id"], "assignment_id": assignment["assignment_id"]})
-    _sync_assignment_graph(doctor, patient, assignment, active=True)
     return {"message": "Vinculación realizada correctamente.", "assignment_id": assignment["assignment_id"]}
 
 
@@ -301,12 +247,8 @@ def deactivate_patient_assignment(patient_id: str, user=Depends(get_current_user
     )
     assignment["status"] = "inactive"
     assignment["deactivated_at"] = now
-    doctor = user
-    patient = db.users.find_one({"_id": _patient_id_or_404(patient_id)})
     _audit(db, doctor_id, "doctor_patient_assignment.deactivated", patient_id,
            {"assignment_id": assignment["assignment_id"]})
-    if patient:
-        _sync_assignment_graph(doctor, patient, assignment, active=False)
     return {"message": "Asignación desactivada. El historial se conserva."}
 
 
@@ -373,7 +315,6 @@ def update_patient_pregnancy(patient_id: str, request: PregnancyUpdate, user=Dep
         "due_date": pregnancy["due_date"],
         "gestational_week": pregnancy["gestational_week"],
     })
-    _sync_pregnancy_graph(patient_id, pregnancy)
     return {
         "message": "Datos del embarazo actualizados.",
         "pregnancy": {

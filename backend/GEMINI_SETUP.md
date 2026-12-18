@@ -25,7 +25,7 @@ No se añadió una dependencia nueva: el proveedor utiliza `requests`, que ya es
 - El botón **Nueva conversación** crea otro identificador y, por tanto, una preferencia independiente.
 - `/ask/`, `/result/{task_id}` y `/cancel/{task_id}` requieren el JWT y las tareas solo pueden consultarse o cancelarse por el usuario que las inició.
 
-La colección de preferencias es independiente de los datos médicos de MongoDB y de las consultas a Neo4j. El proveedor LLM sigue recibiendo el contexto que construye el backend a partir de Neo4j; Gemini no sustituye la consulta ni se inventa los registros.
+La colección de preferencias es independiente de los datos médicos de MongoDB. El proveedor LLM sigue recibiendo el contexto que construye el backend a partir del dataset estructurado en MongoDB; Gemini no sustituye la consulta ni se inventa los registros.
 
 ## 3. Prueba de integración
 
@@ -40,7 +40,7 @@ Para revisar errores, consulta los logs del servicio backend. Los errores HTTP d
 
 ## 4. Protección de datos
 
-Esta integración no cambia las bases de datos clínicas ni el flujo de consulta de Neo4j. Sin embargo, al seleccionar un proveedor cloud, el prompt y el contexto enviado al modelo salen del entorno de Meditrust y se transmiten a Google. Para pruebas, utiliza datos sintéticos o anonimizados. No envíes historias clínicas identificables a una API cloud sin la autorización, evaluación de privacidad y garantías institucionales correspondientes.
+Esta integración no cambia las bases de datos clínicas ni el flujo de consulta del dataset en MongoDB. Sin embargo, al seleccionar un proveedor cloud, el prompt y el contexto enviado al modelo salen del entorno de Meditrust y se transmiten a Google. Para pruebas, utiliza datos sintéticos o anonimizados. No envíes historias clínicas identificables a una API cloud sin la autorización, evaluación de privacidad y garantías institucionales correspondientes.
 
 ## 5. Referencias técnicas
 

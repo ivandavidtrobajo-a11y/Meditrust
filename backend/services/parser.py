@@ -6,7 +6,6 @@ import time
 import pandas as pd
 
 from database.datasets_db import save_dataset
-from database.neo4j import neo4j_connection
 from services.periodo import describir_periodo, extraer_mes_anio_del_nombre
 
 
@@ -251,31 +250,8 @@ def _generar_contexto(doc):
     return "\n".join(lineas)
 
 
-def _insertar_en_neo4j(doc, sha256):
-    """Intento best-effort: el chat ya no depende de Neo4j para responder."""
-    if os.getenv("MEDITRUST_MONGOMOCK") == "1":
-        logging.info("Mongomock activo: se omite la escritura en Neo4j.")
-        return
-    try:
-        neo4j_connection.insert_dataset_v2(
-            policlinico=doc["policlinico"],
-            periodo=doc["periodo"]["texto"],
-            gbts=doc["gbts"],
-            conceptos=[
-                c for c in doc["conceptos"] if not c.get("es_subfila")
-            ],
-            filename=doc["filename"],
-            sha256=sha256,
-        )
-    except Exception as exc:  # Neo4j es opcional para el funcionamiento del chat
-        logging.warning(
-            "No se pudo escribir el grafo Neo4j (el dataset queda en MongoDB): %s",
-            exc,
-        )
-
-
 def parse_and_insert_consolidado(file_path, documento_nombre=None, sha256=None, force=False):
-    """Lee el libro completo, guarda el dataset estructurado y siembra Neo4j."""
+    """Lee el libro completo y guarda el dataset estructurado en MongoDB."""
     started_at = time.perf_counter()
     nombre = documento_nombre or os.path.basename(file_path)
 
@@ -371,7 +347,6 @@ def parse_and_insert_consolidado(file_path, documento_nombre=None, sha256=None, 
         doc["contexto"] = _generar_contexto(doc)
 
         save_dataset(doc, sha256=sha256, replace=force)
-        _insertar_en_neo4j(doc, sha256)
 
         logging.info(
             "Dataset v2 guardado | archivo=%s | periodo=%s | gbts=%d | conceptos=%d | total=%s | duracion=%.2fs",

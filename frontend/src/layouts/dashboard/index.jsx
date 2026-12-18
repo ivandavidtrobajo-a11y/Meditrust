@@ -31,7 +31,7 @@ function Dashboard() {
     }
     const records = dashboardData[conceptName];
     return {
-      // Mapea los meses directamente desde Neo4j para el eje X
+      // Mapea los meses directamente desde el dataset de MongoDB para el eje X
       labels: records.map((r) => r.mes), 
       datasets: { 
         label: "Cantidad", 

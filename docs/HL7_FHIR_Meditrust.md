@@ -2,13 +2,13 @@
 
 **Proyecto:** Meditrust  
 **Estado:** documento de investigación y propuesta técnica inicial  
-**Alcance:** preparar una primera integración interoperable sin sustituir MongoDB, Neo4j ni el backend actual.
+**Alcance:** preparar una primera integración interoperable sin sustituir MongoDB ni el backend actual.
 
 ## 1. Resumen ejecutivo
 
 HL7 (Health Level Seven International) desarrolla estándares para el intercambio, la integración y la recuperación de información sanitaria. Para una aplicación web moderna, el punto de partida recomendado es **HL7 FHIR (Fast Healthcare Interoperability Resources)**. FHIR define recursos de información clínica y mecanismos de intercambio, incluida una API REST y representaciones JSON/XML.
 
-En Meditrust, FHIR puede actuar como una capa de interoperabilidad entre FastAPI y otros sistemas sanitarios compatibles. No es una base de datos ni una alternativa a MongoDB o Neo4j: especifica cómo representar e intercambiar información de salud.
+En Meditrust, FHIR puede actuar como una capa de interoperabilidad entre FastAPI y otros sistemas sanitarios compatibles. No es una base de datos ni una alternativa a MongoDB: especifica cómo representar e intercambiar información de salud.
 
 ## 2. Estándares HL7: distinción básica
 
@@ -35,7 +35,7 @@ Una fotografía de una pantalla del smartwatch **no equivale automáticamente a 
 1. **Frontend React:** permite que un usuario autenticado envíe imágenes o introduzca datos estructurados.
 2. **FastAPI:** valida la solicitud, la identidad del usuario, el tipo y tamaño del archivo, y los campos requeridos.
 3. **MongoDB / GridFS:** almacena los bytes de las imágenes y sus metadatos de captura.
-4. **MongoDB y Neo4j:** continúan gestionando, respectivamente, datos de aplicación y relaciones clínicas/conocimiento según el diseño existente.
+4. **MongoDB:** gestiona los datos de aplicación, las relaciones clínicas y el dataset estructurado del diseño actual.
 5. **Capa FHIR en FastAPI:** expone recursos y operaciones normalizadas, sin obligar a que la base de datos interna tenga el mismo esquema.
 6. **Sistema externo:** intercambia recursos FHIR mediante HTTPS, autenticación, perfiles y acuerdos de datos previamente definidos.
 
