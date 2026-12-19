@@ -127,6 +127,15 @@ class GeminiProvider:
         self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
         self.api_url = "https://generativelanguage.googleapis.com/v1beta/models"
 
+    @staticmethod
+    def _max_output_tokens():
+        """Deja margen para los tokens de razonamiento de los modelos Flash recientes."""
+        try:
+            value = int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "2048"))
+        except (TypeError, ValueError):
+            return 2048
+        return value if value >= 256 else 2048
+
     def chat(self, model_id, messages):
         if not self.api_key:
             raise RuntimeError("Gemini API no está configurada. Define GEMINI_API_KEY en el backend.")
@@ -149,7 +158,10 @@ class GeminiProvider:
 
         payload = {
             "contents": contents,
-            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 512},
+            "generationConfig": {
+                "temperature": 0.3,
+                "maxOutputTokens": self._max_output_tokens(),
+            },
         }
         if system_instruction:
             payload["systemInstruction"] = system_instruction
@@ -214,11 +226,17 @@ class GeminiProvider:
 
             result = response.json()
             try:
-                parts = result["candidates"][0]["content"]["parts"]
+                candidate = result["candidates"][0]
+                parts = candidate["content"]["parts"]
                 content = "".join(part.get("text", "") for part in parts)
             except (KeyError, IndexError, TypeError) as exc:
                 logging.error("Respuesta inesperada de Gemini: %s", result)
                 raise RuntimeError(f"Gemini devolvió una respuesta inesperada para '{model_id}'.") from exc
+            if candidate.get("finishReason") == "MAX_TOKENS":
+                logging.warning(
+                    "Gemini alcanzó el límite de tokens para %s; la respuesta puede estar incompleta.",
+                    model_id,
+                )
 
             return {"message": {"content": content}}
 

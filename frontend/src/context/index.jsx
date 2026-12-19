@@ -7,6 +7,22 @@ import lightPalette from "assets/theme/base/colors";
 import darkPalette from "assets/theme-dark/base/colors";
 
 const MaterialUI = createContext();
+
+// La conversación y su historial viven en sessionStorage con claves por usuario.
+// Al cerrar sesión o invalidar el token no deben quedar restos de otra cuenta en la pestaña.
+const clearChatSessionStorage = () => {
+  try {
+    const keys = [];
+    for (let index = 0; index < sessionStorage.length; index += 1) {
+      const key = sessionStorage.key(index);
+      if (key && key.startsWith("meditrust.chat.")) keys.push(key);
+    }
+    keys.forEach((key) => sessionStorage.removeItem(key));
+  } catch (error) {
+    console.warn("No se pudo limpiar el historial local del chat", error);
+  }
+};
+
 export const AuthContext = createContext({
   isAuthenticated: false, isLoading: true, user: null,
   login: () => {}, register: () => {}, logout: () => {},
@@ -51,6 +67,7 @@ const AuthContextProvider = ({ children }) => {
       console.warn("No se pudo revocar el token en el servidor", error);
     }
     sessionStorage.removeItem("token");
+    clearChatSessionStorage();
     setUser(null);
     setIsLoading(false);
     navigate("/auth/login", { replace: true });
@@ -60,6 +77,7 @@ const AuthContextProvider = ({ children }) => {
     const currentUser = normalizeUser(responseUser);
     if (!token || !currentUser) throw new Error("La respuesta de autenticación no contiene token y rol válidos.");
     validationSequence.current += 1;
+    clearChatSessionStorage();
     sessionStorage.setItem("token", token);
     setUser(currentUser);
     setIsLoading(false);
@@ -101,6 +119,7 @@ const AuthContextProvider = ({ children }) => {
         .catch(() => {
           if (!mounted || sequence !== validationSequence.current || sessionStorage.getItem("token") !== token) return;
           sessionStorage.removeItem("token");
+          clearChatSessionStorage();
           setUser(null);
           setIsLoading(false);
           navigateRef.current("/auth/login", { replace: true });
@@ -110,6 +129,7 @@ const AuthContextProvider = ({ children }) => {
     const onSessionInvalid = () => {
       validationSequence.current += 1;
       sessionStorage.removeItem("token");
+      clearChatSessionStorage();
       setUser(null);
       setIsLoading(false);
       navigateRef.current("/auth/login", { replace: true });
