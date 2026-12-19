@@ -11,6 +11,15 @@ const hasValue = (value) => value !== null && value !== undefined && value !== "
 
 const displayValue = (value) => (hasValue(value) ? String(value) : "No detectado");
 
+export const formatMeasurementTime = (value) => {
+  if (!hasValue(value)) return "";
+  const raw = String(value).trim();
+  if (!raw) return "";
+  // La IA puede devolver solo la hora ("11:03"): new Date("11:03") es Invalid Date.
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? raw : date.toLocaleString();
+};
+
 function CaptureReadings({ readings, compact = false }) {
   if (!readings) return null;
 
@@ -35,7 +44,7 @@ function CaptureReadings({ readings, compact = false }) {
       {readings.measurement_time && (
         <Grid item xs={12}>
           <Typography variant="caption" color="text.secondary">
-            Hora de medición: {new Date(readings.measurement_time).toLocaleString()}
+            Hora de medición: {formatMeasurementTime(readings.measurement_time)}
           </Typography>
         </Grid>
       )}

@@ -5,6 +5,7 @@ import {
   CircularProgress, Divider, Grid, MenuItem, Paper, Stack, TextField, Typography,
 } from "@mui/material";
 import ExpandMoreOutlinedIcon from "@mui/icons-material/ExpandMoreOutlined";
+import { formatMeasurementTime } from "components/CaptureReadings";
 
 const API_BASE = import.meta.env.VITE_AI_API_URL || "http://127.0.0.1:8000";
 async function api(path, options = {}) {
@@ -45,7 +46,7 @@ function ReadingsGrid({ readings = {}, compact = false }) {
       ))}
       {readings.measurement_time && (
         <Grid item xs={12}>
-          <Typography variant="caption" color="text.secondary">Hora de medición: {new Date(readings.measurement_time).toLocaleString()}</Typography>
+          <Typography variant="caption" color="text.secondary">Hora de medición: {formatMeasurementTime(readings.measurement_time)}</Typography>
         </Grid>
       )}
     </Grid>
