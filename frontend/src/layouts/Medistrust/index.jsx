@@ -1,5 +1,5 @@
 // Medistrust.js
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useContext } from "react";
 import Card from "@mui/material/Card";
 import Grid from "@mui/material/Grid";
 import Icon from "@mui/material/Icon";
@@ -15,7 +15,7 @@ import MDBox from "components/MDBox";
 import MDTypography from "components/MDTypography";
 import PageHeader from "components/PageHeader";
 import { useNavigate } from "react-router-dom";
-import { useMaterialUIController, setLayout } from "context";
+import { AuthContext, useMaterialUIController, setLayout } from "context";
 import { Mirage } from "ldrs/react";
 import "ldrs/react/Mirage.css";
 import { getAuthToken } from "../../services/api-client";
@@ -23,18 +23,22 @@ import { getAuthToken } from "../../services/api-client";
 function Medistrust() {
   const [controller, dispatch] = useMaterialUIController();
   const { darkMode } = controller;
+  const { user } = useContext(AuthContext);
+  const userScope = user?.id ? `user-${user.id}` : "anon";
+  const conversationStorageKey = `meditrust.chat.activeConversation.${userScope}`;
+  const historyStorageKey = `meditrust.chat.history.${userScope}`;
   const navigate = useNavigate();
   const API_BASE = import.meta.env.VITE_AI_API_URL || "http://127.0.0.1:8000";
   const authHeaders = () => ({
     Authorization: `Bearer ${getAuthToken() || ""}`,
   });
   const [conversationId, setConversationId] = useState(() => {
-    let id = localStorage.getItem("activeChatConversationId");
+    let id = sessionStorage.getItem(conversationStorageKey);
     if (!id) {
       id = typeof crypto !== "undefined" && crypto.randomUUID
         ? crypto.randomUUID()
         : `conversation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      localStorage.setItem("activeChatConversationId", id);
+      sessionStorage.setItem(conversationStorageKey, id);
     }
     return id;
   });
@@ -134,16 +138,42 @@ function Medistrust() {
     return () => setLayout(dispatch, "dashboard");
   }, [dispatch]);
 
-  // Load history from localStorage
+  // Cada cuenta conserva su propia conversación e historial dentro de la pestaña.
   useEffect(() => {
-    const savedHistory = localStorage.getItem("chatHistory");
-    if (savedHistory) setHistory(JSON.parse(savedHistory));
-  }, []);
+    setConversationId((current) => {
+      const stored = sessionStorage.getItem(conversationStorageKey);
+      if (stored) return stored === current ? current : stored;
+      const next = typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `conversation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      sessionStorage.setItem(conversationStorageKey, next);
+      return next;
+    });
+  }, [conversationStorageKey]);
 
-  // Persist history to localStorage
+  // Load history for the current account.
   useEffect(() => {
-    localStorage.setItem("chatHistory", JSON.stringify(history));
-  }, [history]);
+    try {
+      const savedHistory = sessionStorage.getItem(historyStorageKey);
+      const parsed = savedHistory ? JSON.parse(savedHistory) : [];
+      setHistory(Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string") : []);
+    } catch (error) {
+      console.warn("No se pudo recuperar el historial del chat", error);
+      setHistory([]);
+    }
+  }, [historyStorageKey]);
+
+  const updateHistory = (updater) => {
+    setHistory((previous) => {
+      const next = typeof updater === "function" ? updater(previous) : updater;
+      try {
+        sessionStorage.setItem(historyStorageKey, JSON.stringify(next));
+      } catch (error) {
+        console.warn("No se pudo guardar el historial del chat", error);
+      }
+      return next;
+    });
+  };
 
   // Cleanup on unmount (clear polling if any)
   useEffect(() => {
@@ -216,7 +246,42 @@ const handleSend = async () => {
         const r = await fetch(`${API_BASE}/result/${taskId}`, {
           headers: authHeaders(),
         });
+
+        if (r.status === 401) {
+          window.dispatchEvent(new Event("meditrust:session-invalid"));
+          clearInterval(pollIntervalRef.current);
+          pollIntervalRef.current = null;
+          setLoading(false);
+          setCurrentTaskId(null);
+          isSendingRef.current = false;
+          return;
+        }
+
+        if (!r.ok) {
+          console.warn("No se pudo consultar el estado de la tarea", r.status);
+          return;
+        }
+
         const task = await r.json();
+
+        if ((task.status === "not_found" || task.status === "cancelled") && !processedTasksRef.current.has(taskId)) {
+          processedTasksRef.current.add(taskId);
+          clearInterval(pollIntervalRef.current);
+          pollIntervalRef.current = null;
+          setMessages((prev) => [
+            ...prev,
+            {
+              text: task.status === "cancelled"
+                ? (task.answer || "Consulta cancelada.")
+                : "La consulta ya no está disponible en el servidor. Vuelve a intentarlo.",
+              sender: "system",
+            },
+          ]);
+          setLoading(false);
+          setCurrentTaskId(null);
+          isSendingRef.current = false;
+          return;
+        }
 
         if (task.status === "finished" && !processedTasksRef.current.has(taskId)) {
           processedTasksRef.current.add(taskId);
@@ -225,7 +290,7 @@ const handleSend = async () => {
 
           setMessages((prev) => [...prev, { text: task.answer, sender: "system" }]);
 
-          setHistory((prev) => [
+          updateHistory((prev) => [
             ...prev,
             `👤 Usuario: ${userQuestion}`,
             `🤖 Medistrust: ${task.answer}`,
@@ -366,11 +431,11 @@ const handleStopIA = async () => {
       }]);
 
       if (succeeded) {
-        setHistory((prev) => [...prev, `📁 Archivo importado: ${file.name}`]);
+        updateHistory((prev) => [...prev, `📁 Archivo importado: ${file.name}`]);
       } else if (isDuplicate) {
-        setHistory((prev) => [...prev, `ℹ️ Archivo ya existente; no se duplicó: ${file.name}`]);
+        updateHistory((prev) => [...prev, `ℹ️ Archivo ya existente; no se duplicó: ${file.name}`]);
       } else {
-        setHistory((prev) => [...prev, `⚠️ Importación no confirmada: ${file.name}.`]);
+        updateHistory((prev) => [...prev, `⚠️ Importación no confirmada: ${file.name}.`]);
       }
     };
 
@@ -463,12 +528,16 @@ const handleStopIA = async () => {
   const handleClearHistory = () => {
     setMessages([]);
     setHistory([]);
-    localStorage.removeItem("chatHistory");
+    try {
+      sessionStorage.removeItem(historyStorageKey);
+    } catch (error) {
+      console.warn("No se pudo limpiar el historial del chat", error);
+    }
 
     const nextConversationId = typeof crypto !== "undefined" && crypto.randomUUID
       ? crypto.randomUUID()
       : `conversation-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    localStorage.setItem("activeChatConversationId", nextConversationId);
+    sessionStorage.setItem(conversationStorageKey, nextConversationId);
     setSelectedModel("");
     setPreferencesLoaded(false);
     setConversationId(nextConversationId);

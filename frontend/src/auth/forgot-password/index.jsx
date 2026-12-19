@@ -39,39 +39,37 @@ function ForgotPassword() {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    const mailFormat = /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,3})+$/;
+    const mailFormat = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-    if (input.email.trim().length === 0 || !input.email.trim().match(mailFormat)) {
-      setError({ err: true, textError: "The email must be valid" });
+    if (input.email.trim().length === 0 || !mailFormat.test(input.email.trim())) {
+      setError({ err: true, textError: "Introduce un correo electrónico válido." });
       return;
     }
 
-    // somthing not right with the data
+    const baseUrl = (import.meta.env.VITE_URL || window.location.origin || "").replace(/\/+$/, "");
     const myData = {
       data: {
         type: "password-forgot",
         attributes: {
-          redirect_url: `${import.meta.env.VITE_URL}/auth/reset-password`,
-          ...input,
+          redirect_url: `${baseUrl}/auth/reset-password`,
+          email: input.email.trim(),
         },
       },
     };
 
     try {
       if (isDemo == false) {
-        const response = await authService.forgotPassword(myData);
+        await authService.forgotPassword(myData);
         setError({ err: false, textError: "" });
       }
       setNotification(true);
     } catch (err) {
       console.error(err);
-      if (err.hasOwnProperty("errors")) {
-        if (err.errors.hasOwnProperty("email")) {
-          setError({ err: true, textError: err.errors.email[0] });
-        } else {
-          setError({ err: true, textError: "Ocurrió un error. Inténtalo de nuevo." });
-        }
-      }
+      const message = err?.detail
+        || err?.errors?.email?.[0]
+        || err?.message
+        || "Ocurrió un error. Inténtalo de nuevo.";
+      setError({ err: true, textError: message });
       return null;
     }
   };

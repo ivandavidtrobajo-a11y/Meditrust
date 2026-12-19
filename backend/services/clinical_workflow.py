@@ -13,7 +13,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from database.mongodb import get_db
-from services.authorization import get_current_user, require_role
+from services.authorization import active_assignment_query, get_current_user, require_role
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["clinical-workflow"])
@@ -45,11 +45,9 @@ def _patient_id_or_404(patient_id):
 
 
 def _active_assignment(db, doctor_id, patient_id):
-    return db.doctor_patient_assignments.find_one({
-        "doctor_id": doctor_id,
-        "patient_id": patient_id,
-        "status": "active",
-    })
+    return db.doctor_patient_assignments.find_one(
+        active_assignment_query(doctor_id=doctor_id, patient_id=patient_id)
+    )
 
 
 def _audit(db, actor_id, action, patient_id=None, details=None):
@@ -131,26 +129,33 @@ def redeem_linking_code(request: LinkCodeRequest, user=Depends(get_current_user)
 
     normalized = "".join(ch for ch in request.code.upper() if ch.isalnum())
     code_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    code_filter = {
+        "code_hash": code_hash,
+        "used_at": None,
+        "expires_at": {"$gt": now},
+    }
+    pending_code = db.linking_codes.find_one(code_filter)
+    if not pending_code:
+        raise HTTPException(status_code=400, detail="Código inválido, vencido o ya utilizado.")
+
+    doctor = db.users.find_one({"_id": _patient_id_or_404(pending_code["doctor_id"]), "role": "medico"})
+    patient = db.users.find_one({"_id": _patient_id_or_404(patient_id), "role": "embarazada"})
+    if not doctor or not patient:
+        raise HTTPException(status_code=400, detail="No se pudo validar la cuenta asociada al código.")
+
+    existing = _active_assignment(db, pending_code["doctor_id"], patient_id)
+    if existing:
+        # No consumir el código si la paciente ya estaba vinculada a este médico:
+        # así el código sigue disponible para otra paciente.
+        return {"message": "Ya existe una vinculación activa con este médico.", "assignment_id": existing["assignment_id"]}
+
     code_record = db.linking_codes.find_one_and_update(
-        {
-            "code_hash": code_hash,
-            "used_at": None,
-            "expires_at": {"$gt": now},
-        },
+        code_filter,
         {"$set": {"used_at": now, "used_by": patient_id}},
         return_document=ReturnDocument.AFTER,
     )
     if not code_record:
         raise HTTPException(status_code=400, detail="Código inválido, vencido o ya utilizado.")
-
-    doctor = db.users.find_one({"_id": _patient_id_or_404(code_record["doctor_id"]), "role": "medico"})
-    patient = db.users.find_one({"_id": _patient_id_or_404(patient_id), "role": "embarazada"})
-    if not doctor or not patient:
-        raise HTTPException(status_code=400, detail="No se pudo validar la cuenta asociada al código.")
-
-    existing = _active_assignment(db, code_record["doctor_id"], patient_id)
-    if existing:
-        return {"message": "Ya existe una vinculación activa con este médico.", "assignment_id": existing["assignment_id"]}
 
     assignment = {
         "assignment_id": str(uuid.uuid4()),
@@ -180,9 +185,9 @@ def list_doctor_patients(user=Depends(get_current_user)):
     require_role(user, "medico")
     db = get_db()
     doctor_id = _uid(user)
-    assignments = list(db.doctor_patient_assignments.find({
-        "doctor_id": doctor_id, "status": "active"
-    }).sort("created_at", -1))
+    assignments = list(db.doctor_patient_assignments.find(
+        active_assignment_query(doctor_id=doctor_id)
+    ).sort("created_at", -1))
     result = []
     for assignment in assignments:
         try:
@@ -215,10 +220,11 @@ def get_doctor_patient(patient_id: str, user=Depends(get_current_user)):
     require_role(user, "medico")
     db = get_db()
     doctor_id = _uid(user)
+    patient_object_id = _patient_id_or_404(patient_id)
     if not _active_assignment(db, doctor_id, patient_id):
         raise HTTPException(status_code=403, detail="No tienes una asignación activa con este paciente.")
     patient = db.users.find_one(
-        {"_id": _patient_id_or_404(patient_id), "role": "embarazada"},
+        {"_id": patient_object_id, "role": "embarazada"},
         {"name": 1, "email": 1, "created_at": 1},
     )
     if not patient:
@@ -242,8 +248,8 @@ def deactivate_patient_assignment(patient_id: str, user=Depends(get_current_user
         raise HTTPException(status_code=404, detail="No existe una asignación activa con este paciente.")
     now = datetime.now(timezone.utc)
     db.doctor_patient_assignments.update_one(
-        {"_id": assignment["_id"], "status": "active"},
-        {"$set": {"status": "inactive", "deactivated_at": now}},
+        {"_id": assignment["_id"]},
+        {"$set": {"status": "inactive", "active": False, "deactivated_at": now}},
     )
     assignment["status"] = "inactive"
     assignment["deactivated_at"] = now
@@ -257,9 +263,9 @@ def patient_relationships(user=Depends(get_current_user)):
     require_role(user, "embarazada")
     db = get_db()
     patient_id = _uid(user)
-    assignments = list(db.doctor_patient_assignments.find({
-        "patient_id": patient_id, "status": "active"
-    }).sort("created_at", -1))
+    assignments = list(db.doctor_patient_assignments.find(
+        active_assignment_query(patient_id=patient_id)
+    ).sort("created_at", -1))
     doctors = []
     for assignment in assignments:
         try:
@@ -291,10 +297,10 @@ def update_patient_pregnancy(patient_id: str, request: PregnancyUpdate, user=Dep
     require_role(user, "medico")
     db = get_db()
     doctor_id = _uid(user)
+    patient_object_id = _patient_id_or_404(patient_id)
     if not _active_assignment(db, doctor_id, patient_id):
         raise HTTPException(status_code=403, detail="No tienes una asignación activa con este paciente.")
-    _patient_id_or_404(patient_id)
-    patient = db.users.find_one({"_id": ObjectId(patient_id), "role": "embarazada"})
+    patient = db.users.find_one({"_id": patient_object_id, "role": "embarazada"})
     if not patient:
         raise HTTPException(status_code=404, detail="Paciente no encontrado.")
 

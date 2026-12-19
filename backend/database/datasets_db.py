@@ -83,10 +83,19 @@ def list_document_nodes():
 
 
 def delete_document_node(id_str):
+    """Elimina el documento y devuelve el registro borrado, o None si no existía."""
     from bson.objectid import ObjectId
+    from bson.errors import InvalidId, InvalidDocument
+
     db = get_db()
     try:
-        db.documents.delete_one({"_id": ObjectId(id_str)})
-        return True
-    except Exception:
-        return False
+        object_id = ObjectId(id_str)
+    except (InvalidId, InvalidDocument, TypeError):
+        return None
+    document = db.documents.find_one({"_id": object_id})
+    if document is None:
+        return None
+    result = db.documents.delete_one({"_id": object_id})
+    if getattr(result, "deleted_count", 0) != 1:
+        return None
+    return document

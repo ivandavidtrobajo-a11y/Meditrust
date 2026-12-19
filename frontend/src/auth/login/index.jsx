@@ -5,7 +5,6 @@ import { Link } from "react-router-dom";
 
 // @mui material components
 import Card from "@mui/material/Card";
-import Switch from "@mui/material/Switch";
 
 // Material Dashboard 2 React components
 import MDBox from "components/MDBox";
@@ -26,7 +25,6 @@ function Login() {
   const authContext = useContext(AuthContext);
 
   const [credentialsErros, setCredentialsError] = useState(null);
-  const [rememberMe, setRememberMe] = useState(false);
 
   const [inputs, setInputs] = useState({
     email: "",
@@ -38,27 +36,26 @@ function Login() {
     passwordError: false,
   });
 
-  const handleSetRememberMe = () => setRememberMe(!rememberMe);
-
   const changeHandler = (e) => {
     setInputs({
       ...inputs,
       [e.target.name]: e.target.value,
     });
+    setErrors((previous) => ({ ...previous, [`${e.target.name}Error`]: false }));
+    setCredentialsError(null);
   };
 
   const submitHandler = async (e) => {
-    // check rememeber me?
     e.preventDefault();
 
-    const mailFormat = /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,3})+$/;
+    const mailFormat = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-    if (inputs.email.trim().length === 0 || !inputs.email.trim().match(mailFormat)) {
+    if (inputs.email.trim().length === 0 || !mailFormat.test(inputs.email.trim())) {
       setErrors({ ...errors, emailError: true });
       return;
     }
 
-    if (inputs.password.trim().length < 6) {
+    if (inputs.password.length === 0) {
       setErrors({ ...errors, passwordError: true });
       return;
     }
@@ -151,14 +148,11 @@ function Login() {
               />
             </MDBox>
             <MDBox display="flex" alignItems="center" ml={-1}>
-              <Switch checked={rememberMe} onChange={handleSetRememberMe} />
               <MDTypography
-                variant="button"
-                fontWeight="regular"
-                onClick={handleSetRememberMe}
-                sx={{ cursor: "pointer", userSelect: "none", ml: -1, color: "#315F73" }}
+                variant="caption"
+                sx={{ color: "#315F73" }}
               >
-                &nbsp;&nbsp;Recordarme
+                Tu sesión se mantiene activa solo en esta pestaña.
               </MDTypography>
             </MDBox>
             <MDBox mt={3} mb={1}>

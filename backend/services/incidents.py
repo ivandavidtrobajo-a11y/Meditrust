@@ -401,8 +401,11 @@ def serialize_incident(document):
 def list_incidents(*, status=None, plugin=None, query=None, limit=100, offset=0):
     collection = get_db().incidents
     filters = {}
-    if status in INCIDENT_STATUSES:
-        filters["status"] = status
+    if status is not None and str(status).strip() != "":
+        normalized_status = str(status).strip()
+        if normalized_status not in INCIDENT_STATUSES:
+            raise IncidentError("Estado de incidencia no válido.")
+        filters["status"] = normalized_status
     if plugin:
         filters["plugin"] = _str(plugin, 80)
     if query:
@@ -519,31 +522,44 @@ def update_incident_status(incident_id, status, actor, note=""):
         raise IncidentActionError("Estado de incidencia no válido.")
     incident = _get_incident(incident_id)
     previous_status = incident.get("status", "open")
+    if previous_status == "resolved" and status == "acknowledged":
+        raise IncidentActionError(
+            "Una incidencia resuelta debe reabrirse antes de volver a marcarla en reconocimiento."
+        )
     now = _now()
     updates = {
         "status": status,
         "updated_at": now,
         "last_status_note": _str(note, 1500),
     }
+    unset = {}
     action = f"incident.{status}"
     if status == "acknowledged":
         updates["acknowledged_at"] = now
         updates["acknowledged_by"] = _user_ref(actor)
+        # Si quedaron campos de una resolución previa, no deben sobrevivir.
+        unset = {
+            "resolved_at": "",
+            "resolved_by": "",
+            "resolution_note": "",
+            "resolved_automatically": "",
+        }
     elif status == "resolved":
         updates["resolved_at"] = now
         updates["resolved_by"] = _user_ref(actor)
         updates["resolution_note"] = _str(note, 1500)
+        updates["resolved_automatically"] = False
     elif status == "open":
-        updates["reopened_at"] = now
-        updates["reopened_by"] = _user_ref(actor)
-        updates["$unset"] = {
+        if previous_status == "resolved":
+            updates["reopened_at"] = now
+            updates["reopened_by"] = _user_ref(actor)
+        unset = {
             "resolved_at": "",
             "resolved_by": "",
             "resolution_note": "",
             "resolved_automatically": "",
         }
 
-    unset = updates.pop("$unset", None)
     operation = {
         "$set": updates,
         "$push": {"events": {"$each": [_event(action, actor, note)], "$slice": -60}},

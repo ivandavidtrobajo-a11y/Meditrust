@@ -1,5 +1,8 @@
 import os
+import socket
+import time
 import logging
+from urllib.parse import urlparse
 import requests
 import ollama
 
@@ -47,7 +50,7 @@ OLLAMA_MODELS = [
 
 GEMINI_MODELS = [
     {
-        "id": os.getenv("GEMINI_DEFAULT_MODEL", "gemini-3.8-flash"),
+        "id": os.getenv("GEMINI_DEFAULT_MODEL", "gemini-3.5-flash"),
         "name": "Gemini Flash",
         "provider": "gemini",
         "size": "Cloud",
@@ -228,14 +231,53 @@ class LLMService:
         self.hf = HFProvider()
         self.ollama = OllamaProvider()
         self.gemini = GeminiProvider()
+        self._ollama_cache = (0.0, False)
+
+    def _ollama_available(self):
+        """Comprueba si Ollama responde; evita anunciar modelos locales inexistentes."""
+        flag = os.getenv("OLLAMA_ENABLED", "").strip().lower()
+        if flag in {"1", "true", "yes", "on"}:
+            return True
+        if flag in {"0", "false", "no", "off"}:
+            return False
+        now = time.monotonic()
+        cached_at, cached_value = self._ollama_cache
+        try:
+            ttl = float(os.getenv("OLLAMA_AVAILABILITY_CACHE_SECONDS", "30"))
+        except ValueError:
+            ttl = 30.0
+        if cached_at and now - cached_at < ttl:
+            return cached_value
+        host = (os.getenv("OLLAMA_HOST") or "http://127.0.0.1:11434").strip()
+        if "://" not in host:
+            host = "http://" + host
+        parsed = urlparse(host)
+        hostname = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if parsed.scheme == "https" else 11434)
+        try:
+            timeout = float(os.getenv("OLLAMA_PROBE_TIMEOUT_SECONDS", "0.3"))
+        except ValueError:
+            timeout = 0.3
+        available = False
+        try:
+            with socket.create_connection((hostname, port), timeout=timeout):
+                available = True
+        except OSError:
+            available = False
+        self._ollama_cache = (now, available)
+        return available
 
     def get_available_models(self):
-        models = {"hf": HF_MODELS, "ollama": OLLAMA_MODELS, "gemini": []}
-        if self.gemini.api_key:
-            models["gemini"] = GEMINI_MODELS
-        return models
+        """Solo expone proveedores realmente configurados/disponibles."""
+        return {
+            "hf": list(HF_MODELS) if self.hf.token else [],
+            "ollama": list(OLLAMA_MODELS) if self._ollama_available() else [],
+            "gemini": list(GEMINI_MODELS) if self.gemini.api_key else [],
+        }
 
     def is_model_available(self, model_id):
+        if not isinstance(model_id, str) or not model_id.strip():
+            return False
         return model_id == self.get_default_model() or any(
             model["id"] == model_id
             for provider_models in self.get_available_models().values()
@@ -243,11 +285,13 @@ class LLMService:
         )
 
     def get_default_model(self):
-        if self.gemini.api_key and os.getenv("GEMINI_DEFAULT_MODEL"):
-            return os.getenv("GEMINI_DEFAULT_MODEL")
-        if os.getenv("HF_API_TOKEN"):
+        if self.gemini.api_key:
+            return os.getenv("GEMINI_DEFAULT_MODEL", GEMINI_MODELS[0]["id"])
+        if self.hf.token:
             return os.getenv("HF_DEFAULT_MODEL", "google/gemma-3-4b-it")
-        return os.getenv("OLLAMA_DEFAULT_MODEL", "gemma3:1b")
+        if self._ollama_available():
+            return os.getenv("OLLAMA_DEFAULT_MODEL", "gemma3:1b")
+        return None
 
     def _resolve_provider(self, model_id):
         for m in HF_MODELS:

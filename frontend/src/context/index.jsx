@@ -2,6 +2,7 @@ import { createContext, useContext, useReducer, useMemo, useState, useEffect, us
 import PropTypes from "prop-types";
 import { useLocation, useNavigate } from "react-router-dom";
 import AuthService from "services/auth-service";
+import { getAuthToken } from "services/api-client";
 import lightPalette from "assets/theme/base/colors";
 import darkPalette from "assets/theme-dark/base/colors";
 
@@ -40,6 +41,15 @@ const AuthContextProvider = ({ children }) => {
 
   const logout = useCallback(() => {
     validationSequence.current += 1;
+    const tokenBeforeLogout = getAuthToken();
+    // Revoca el token en el servidor antes de borrarlo localmente. Si la red
+    // falla, el cierre de sesión local debe completarse igualmente.
+    try {
+      const request = AuthService.logout(tokenBeforeLogout);
+      if (request && typeof request.catch === "function") request.catch(() => {});
+    } catch (error) {
+      console.warn("No se pudo revocar el token en el servidor", error);
+    }
     sessionStorage.removeItem("token");
     setUser(null);
     setIsLoading(false);

@@ -14,8 +14,17 @@ class AuthService {
     return await HttpService.post(registerEndpoint, credentials);
   };
 
-  logout = async () => {
+  logout = async (token = null) => {
     const logoutEndpoint = 'logout';
+    if (token) {
+      // El token se captura antes de borrarlo localmente: el interceptor de
+      // Axios leeria sessionStorage en un microtask posterior y ya no lo veria.
+      const baseUrl = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+      return await fetch(`${baseUrl}/${logoutEndpoint}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
     return await HttpService.post(logoutEndpoint);
   };
 

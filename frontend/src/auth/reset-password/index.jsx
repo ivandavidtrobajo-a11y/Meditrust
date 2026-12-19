@@ -55,13 +55,13 @@ const PasswordReset = () => {
   const submitHandler = async (e) => {
     e.preventDefault();
 
-    if (inputs.password.trim().length < 6) {
-      setErrors({ ...errors, passwordError: true });
+    if (inputs.password.length < 8) {
+      setErrors({ ...errors, passwordError: true, confirmationError: false, error: false, textError: "" });
       return;
     }
 
-    if (inputs.password_confirmation.trim() !== inputs.password.trim()) {
-      setErrors({ ...errors, confirmationError: true });
+    if (inputs.password_confirmation !== inputs.password) {
+      setErrors({ ...errors, passwordError: false, confirmationError: true, error: false, textError: "" });
       return;
     }
 
@@ -80,7 +80,7 @@ const PasswordReset = () => {
     };
 
     try {
-      const response = await AuthService.resetPassword(myData);
+      await AuthService.resetPassword(myData);
 
       setInputs({
         password: "",
@@ -93,14 +93,13 @@ const PasswordReset = () => {
         error: false,
         textError: "",
       });
-
-      if (errors.passwordError === false && errors.confirmationError === false) {
-        setNotification(true);
-      }
+      setNotification(true);
     } catch (err) {
-      if (err.hasOwnProperty("errors")) {
-        setErrors({ ...errors, error: true, textError: err.errors.password[0] });
-      }
+      const message = err?.detail
+        || err?.errors?.password?.[0]
+        || err?.message
+        || "No se pudo restablecer la contraseña. Inténtalo de nuevo.";
+      setErrors({ ...errors, error: true, textError: message });
       return null;
     }
   };

@@ -258,93 +258,92 @@ def parse_and_insert_consolidado(file_path, documento_nombre=None, sha256=None, 
     try:
         extension = os.path.splitext(file_path)[1].lower()
         engine = "xlrd" if extension == ".xls" else "openpyxl"
-        libro = pd.ExcelFile(file_path, engine=engine)
+        with pd.ExcelFile(file_path, engine=engine) as libro:
+            hojas_datos = [
+                hoja for hoja in libro.sheet_names
+                if _DATA_SHEET.match(str(hoja).strip())
+            ]
+            if not hojas_datos:
+                raise ExcelParseError(
+                    "No se encontraron hojas 'CMF n'. Verifica que el archivo sea el registro esperado."
+                )
 
-        hojas_datos = [
-            hoja for hoja in libro.sheet_names
-            if _DATA_SHEET.match(str(hoja).strip())
-        ]
-        if not hojas_datos:
-            raise ExcelParseError(
-                "No se encontraron hojas 'CMF n'. Verifica que el archivo sea el registro esperado."
+            gbts = []
+            for hoja in hojas_datos:
+                gbt = _parsear_hoja_gbt(libro.parse(hoja, header=None), hoja)
+                if gbt is not None:
+                    gbts.append(gbt)
+
+            if not gbts:
+                raise ExcelParseError(
+                    "Las hojas 'CMF n' no contienen la fila 'CONCEPTOS' ni los totales por CMF."
+                )
+
+            conceptos = []
+            if "CONSOLIDADO" in [str(h).strip() for h in libro.sheet_names]:
+                hoja_consolidado = next(
+                    h for h in libro.sheet_names if str(h).strip() == "CONSOLIDADO"
+                )
+                conceptos = _parsear_consolidado(libro.parse(hoja_consolidado, header=None))
+
+            if not conceptos and not any(g["cmf_totales"] for g in gbts):
+                raise ExcelParseError(
+                    "No se pudieron extraer conceptos ni totales del libro. Revisa su estructura."
+                )
+
+            mes, anio = extraer_mes_anio_del_nombre(nombre)
+            periodo = {
+                "mes": mes,
+                "anio": anio,
+                "texto": describir_periodo(mes, anio),
+            }
+
+            policlinico = next(
+                (g["policlinico"] for g in gbts if g["policlinico"] != "Policlínico no identificado"),
+                "Policlínico no identificado",
             )
 
-        gbts = []
-        for hoja in hojas_datos:
-            gbt = _parsear_hoja_gbt(libro.parse(hoja, header=None), hoja)
-            if gbt is not None:
-                gbts.append(gbt)
+            total_general = sum(g["total"] for g in gbts)
+            total_cons = sum(g["cons"] for g in gbts)
+            total_terr = sum(g["terr"] for g in gbts)
 
-        if not gbts:
-            raise ExcelParseError(
-                "Las hojas 'CMF n' no contienen la fila 'CONCEPTOS' ni los totales por CMF."
+            ranking = sorted(
+                (
+                    {"gbt": g["numero"], "cmf": int(numero), "total": valor}
+                    for g in gbts
+                    for numero, valor in g["cmf_totales"].items()
+                ),
+                key=lambda item: item["total"],
+                reverse=True,
             )
 
-        conceptos = []
-        if "CONSOLIDADO" in [str(h).strip() for h in libro.sheet_names]:
-            hoja_consolidado = next(
-                h for h in libro.sheet_names if str(h).strip() == "CONSOLIDADO"
-            )
-            conceptos = _parsear_consolidado(libro.parse(hoja_consolidado, header=None))
-
-        if not conceptos and not any(g["cmf_totales"] for g in gbts):
-            raise ExcelParseError(
-                "No se pudieron extraer conceptos ni totales del libro. Revisa su estructura."
-            )
-
-        mes, anio = extraer_mes_anio_del_nombre(nombre)
-        periodo = {
-            "mes": mes,
-            "anio": anio,
-            "texto": describir_periodo(mes, anio),
-        }
-
-        policlinico = next(
-            (g["policlinico"] for g in gbts if g["policlinico"] != "Policlínico no identificado"),
-            "Policlínico no identificado",
-        )
-
-        total_general = sum(g["total"] for g in gbts)
-        total_cons = sum(g["cons"] for g in gbts)
-        total_terr = sum(g["terr"] for g in gbts)
-
-        ranking = sorted(
-            (
-                {"gbt": g["numero"], "cmf": int(numero), "total": valor}
-                for g in gbts
-                for numero, valor in g["cmf_totales"].items()
-            ),
-            key=lambda item: item["total"],
-            reverse=True,
-        )
-
-        doc = {
-            "schema_version": 2,
-            "filename": nombre,
-            "sha256": sha256,
-            "periodo": periodo,
-            "policlinico": policlinico,
-            "total_general": total_general,
-            "total_cons": total_cons,
-            "total_terr": total_terr,
-            "gbts": [
-                {
-                    "numero": g["numero"],
-                    "hoja": g["hoja"],
-                    "total": g["total"],
-                    "cons": g["cons"],
-                    "terr": g["terr"],
-                    "cmf_totales": g["cmf_totales"],
-                }
-                for g in gbts
-            ],
-            "ranking_cmf": ranking,
-            "conceptos": conceptos,
-            "cmfs": [f"CMF {n}" for n in sorted(
-                {int(num) for g in gbts for num in g["cmf_totales"]}
-            )],
-        }
-        doc["contexto"] = _generar_contexto(doc)
+            doc = {
+                "schema_version": 2,
+                "filename": nombre,
+                "sha256": sha256,
+                "periodo": periodo,
+                "policlinico": policlinico,
+                "total_general": total_general,
+                "total_cons": total_cons,
+                "total_terr": total_terr,
+                "gbts": [
+                    {
+                        "numero": g["numero"],
+                        "hoja": g["hoja"],
+                        "total": g["total"],
+                        "cons": g["cons"],
+                        "terr": g["terr"],
+                        "cmf_totales": g["cmf_totales"],
+                    }
+                    for g in gbts
+                ],
+                "ranking_cmf": ranking,
+                "conceptos": conceptos,
+                "cmfs": [f"CMF {n}" for n in sorted(
+                    {int(num) for g in gbts for num in g["cmf_totales"]}
+                )],
+            }
+            doc["contexto"] = _generar_contexto(doc)
 
         save_dataset(doc, sha256=sha256, replace=force)
 

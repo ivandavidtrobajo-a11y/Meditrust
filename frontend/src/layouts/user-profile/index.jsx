@@ -72,7 +72,7 @@ const UserProfile = () => {
           },
         },
       };
-      await AuthService.updateProfile(JSON.stringify(payload));
+      await AuthService.updateProfile(payload);
       setPasswords({ newPassword: "", confirmPassword: "" });
       setStatus({ type: "success", message: "Contraseña actualizada correctamente." });
     } catch (error) {

@@ -1,7 +1,7 @@
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-from services.auth_service import decode_token, get_user_by_id
+from services.auth_service import decode_token, get_user_by_id, is_token_revoked
 
 SUPPORTED_ROLES = {"embarazada", "medico", "admin"}
 security = HTTPBearer(auto_error=False)
@@ -30,6 +30,10 @@ def get_current_user(
     payload = decode_token(credentials.credentials)
     if not isinstance(payload, dict):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido o expirado.")
+
+    jti = payload.get("jti")
+    if jti and is_token_revoked(jti):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="La sesión se cerró. Inicia sesión de nuevo.")
 
     user_id = payload.get("id")
     if not isinstance(user_id, str) or not user_id.strip():
@@ -65,6 +69,20 @@ def require_admin(current_user: dict) -> dict:
     return require_role(current_user, "admin")
 
 
+def active_assignment_query(doctor_id=None, patient_id=None) -> dict:
+    """Filtro único de asignaciones activas, incluidas las heredadas sin `status`."""
+    query = {}
+    if doctor_id is not None:
+        query["doctor_id"] = doctor_id
+    if patient_id is not None:
+        query["patient_id"] = patient_id
+    query["$or"] = [
+        {"status": "active"},
+        {"status": {"$exists": False}, "active": True},
+    ]
+    return query
+
+
 def require_patient_access(current_user: dict, patient_id: str, database=None) -> dict:
     """Paciente: solo sus registros. Médico: solo pacientes con asignación activa."""
     role, current_id = _role(current_user), _user_id(current_user)
@@ -75,13 +93,9 @@ def require_patient_access(current_user: dict, patient_id: str, database=None) -
     if role == "medico":
         if database is None:
             raise RuntimeError("Se necesita la base de datos para verificar la asignación médica.")
-        assignment = database["doctor_patient_assignments"].find_one({
-            "doctor_id": current_id, "patient_id": patient_id,
-            "$or": [
-                {"status": "active"},
-                {"status": {"$exists": False}, "active": True},
-            ],
-        })
+        assignment = database["doctor_patient_assignments"].find_one(
+            active_assignment_query(doctor_id=current_id, patient_id=patient_id)
+        )
         if assignment is None:
             raise HTTPException(status_code=403, detail="No tienes una asignación activa con este paciente.")
         return current_user
@@ -91,7 +105,7 @@ def require_patient_access(current_user: dict, patient_id: str, database=None) -
 def require_active_patient_assignment(patient_id: str, database) -> None:
     """Exige que la paciente tenga al menos una vinculación médica activa."""
     assignment = database["doctor_patient_assignments"].find_one(
-        {"patient_id": str(patient_id), "status": "active"},
+        active_assignment_query(patient_id=str(patient_id)),
         {"_id": 1},
     )
     if assignment is None:

@@ -15,7 +15,10 @@ import re
 import unicodedata
 import json
 import hashlib
+import math
+import stat
 import time
+from urllib.parse import urlencode, urlparse
 
 from services.parser import ExcelParseError, parse_and_insert_consolidado
 from services.prompt import build_prompt
@@ -27,7 +30,9 @@ from database.mongodb import get_db
 from services.auth_service import (
     verify_password, create_access_token, decode_token,
     get_user_by_email, get_user_by_id, create_user, update_user,
-    save_reset_token, get_reset_token, delete_reset_token, hash_password
+    update_user_by_id, save_reset_token, get_reset_token,
+    delete_reset_token, hash_password, normalize_email,
+    revoke_access_token,
 )
 from services.email_service import send_reset_email
 
@@ -49,6 +54,7 @@ from services.authorization import (
     require_active_patient_assignment,
     get_current_user,
     normalize_role,
+    security as bearer_security,
 )
 from services.clinical_workflow import router as clinical_workflow_router
 from services.capture_analysis import manager as capture_analysis_manager
@@ -97,6 +103,7 @@ UPLOAD_DIR = os.path.abspath(os.getenv("UPLOAD_DIR", os.path.join(os.getcwd(), "
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 TASKS = {}
+TASKS_LOCK = threading.Lock()
 
 llm_service = LLMService()
 
@@ -281,6 +288,29 @@ def start_capture_analysis_worker():
                 )
             except Exception:
                 logging.exception("No se pudo crear el índice de deduplicación %s.", index_name)
+
+        try:
+            database.users.create_index(
+                [("email", 1)],
+                unique=True,
+                name="unique_user_email",
+            )
+        except Exception:
+            logging.exception("No se pudo crear el índice único de correo de usuarios.")
+
+        # Tokens de recuperación y revocación: MongoDB elimina los expirados.
+        for collection, field, index_name in [
+            (database.password_resets, "expires_at", "ttl_password_reset_expires_at"),
+            (database.token_revocations, "expires_at", "ttl_token_revocation_expires_at"),
+        ]:
+            try:
+                collection.create_index(
+                    [(field, 1)],
+                    expireAfterSeconds=0,
+                    name=index_name,
+                )
+            except Exception:
+                logging.exception("No se pudo crear el índice TTL %s.", index_name)
     except Exception:
         logging.exception("MongoDB no está disponible al iniciar el trabajador; se reintentará desde el proceso.")
     _restaurar_dataset_local()
@@ -346,7 +376,7 @@ class CaptureReviewRequest(BaseModel):
 # ── Auth models ─────────────────────────────────────
 
 class AuthAttributes(BaseModel):
-    email: str
+    email: str = None
     password: str = None
     name: str = None
     password_confirmation: str = None
@@ -390,15 +420,23 @@ def _user_to_json(user) -> dict:
 
 # ── Auth endpoints ───────────────────────────────────
 
-@app.post("/login")
-def login(request: AuthRequest):
-    attrs = request.data.attributes
-    user = get_user_by_email(attrs.email)
-    if not user or not verify_password(attrs.password, user["password"]):
-        raise HTTPException(status_code=400, detail="Credenciales inválidas")
-    if user.get("is_active", True) is False:
-        raise HTTPException(status_code=403, detail="Esta cuenta está desactivada. Contacta con un administrador.")
+EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
+
+def _validate_email(value) -> str:
+    email = normalize_email(value or "")
+    if not email or len(email) > 254 or not EMAIL_PATTERN.fullmatch(email):
+        raise HTTPException(status_code=400, detail="Introduce un correo electrónico válido.")
+    return email
+
+
+def _validate_password(value, label: str = "La contraseña") -> str:
+    if not isinstance(value, str) or len(value) < 8 or len(value) > 128:
+        raise HTTPException(status_code=400, detail=f"{label} debe tener entre 8 y 128 caracteres.")
+    return value
+
+
+def _auth_response(user: dict) -> dict:
     access_token = create_access_token({
         "id": str(user["_id"]),
         "email": user["email"],
@@ -407,6 +445,7 @@ def login(request: AuthRequest):
     return {
         "token_type": "Bearer",
         "access_token": access_token,
+        # El refresh_token histórico es equivalente al access_token; se conserva el contrato.
         "refresh_token": access_token,
         "user": {
             "id": str(user["_id"]),
@@ -417,30 +456,40 @@ def login(request: AuthRequest):
     }
 
 
+@app.post("/login")
+def login(request: AuthRequest):
+    attrs = request.data.attributes
+    email = normalize_email(attrs.email or "")
+    password = attrs.password
+    if not email or not isinstance(password, str) or not password:
+        raise HTTPException(status_code=400, detail="Credenciales inválidas")
+    user = get_user_by_email(email)
+    if not user or not verify_password(password, user.get("password")):
+        raise HTTPException(status_code=400, detail="Credenciales inválidas")
+    if user.get("is_active", True) is False:
+        raise HTTPException(status_code=403, detail="Esta cuenta está desactivada. Contacta con un administrador.")
+    return _auth_response(user)
+
+
 @app.post("/register")
 def register(request: AuthRequest):
     attrs = request.data.attributes
-    existing = get_user_by_email(attrs.email)
+    name = (attrs.name or "").strip()
+    if len(name) < 2 or len(name) > 120:
+        raise HTTPException(status_code=400, detail="El nombre debe tener entre 2 y 120 caracteres.")
+    email = _validate_email(attrs.email)
+    password = _validate_password(attrs.password)
+    if attrs.password_confirmation is not None and attrs.password_confirmation != password:
+        raise HTTPException(status_code=400, detail="Las contraseñas no coinciden.")
+    existing = get_user_by_email(email)
     if existing:
         raise HTTPException(status_code=400, detail="El correo ya está registrado")
 
-    user = create_user(attrs.name, attrs.email, attrs.password)
-    access_token = create_access_token({
-        "id": user["_id"],
-        "email": user["email"],
-        "role": normalize_role(user.get("role")),
-    })
-    return {
-        "token_type": "Bearer",
-        "access_token": access_token,
-        "refresh_token": access_token,
-        "user": {
-            "id": user["_id"],
-            "name": user.get("name", ""),
-            "email": user["email"],
-            "role": normalize_role(user.get("role")),
-        },
-    }
+    try:
+        user = create_user(name, email, password)
+    except DuplicateKeyError:
+        raise HTTPException(status_code=400, detail="El correo ya está registrado")
+    return _auth_response(user)
 
 
 def _admin_relationship_map(users) -> dict:
@@ -455,10 +504,15 @@ def _admin_relationship_map(users) -> dict:
         return {}
 
     assignments = list(db.doctor_patient_assignments.find({
-        "status": "active",
-        "$or": [
-            {"doctor_id": {"$in": list(user_ids)}},
-            {"patient_id": {"$in": list(user_ids)}},
+        "$and": [
+            {"$or": [
+                {"doctor_id": {"$in": list(user_ids)}},
+                {"patient_id": {"$in": list(user_ids)}},
+            ]},
+            {"$or": [
+                {"status": "active"},
+                {"status": {"$exists": False}, "active": True},
+            ]},
         ],
     }))
 
@@ -707,6 +761,13 @@ def report_incident(payload: IncidentReportRequest, current_user=Depends(get_cur
     mostradas al administrador sean fiables.
     """
     try:
+        patient_payload = payload.patient
+        if normalize_role(current_user.get("role")) == "embarazada":
+            # Una paciente solo puede asociar incidencias a su propia cuenta.
+            patient_payload = {
+                "id": str(current_user["_id"]),
+                "name": current_user.get("name", ""),
+            }
         incident = create_incident(
             payload.plugin,
             payload.type,
@@ -714,7 +775,7 @@ def report_incident(payload: IncidentReportRequest, current_user=Depends(get_cur
             title=payload.title,
             error=payload.error,
             context=payload.context,
-            patient=payload.patient,
+            patient=patient_payload,
             source=payload.source,
         )
     except IncidentError as exc:
@@ -848,17 +909,18 @@ def admin_incident_file(
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
 
     patient_id = str((incident.get("patient") or {}).get("id", ""))
-    record = database["patient_capture_records"].find_one({
-        "patient_id": patient_id,
-        "gridfs_id": str(gridfs_id),
-    })
-    if record is None and not incident_contains_file(incident, gridfs_id):
+    # El archivo debe estar vinculado a ESTA incidencia, aunque pertenezca a la paciente.
+    if not incident_contains_file(incident, gridfs_id):
         raise HTTPException(status_code=404, detail="Archivo no vinculado a esta incidencia.")
-
     try:
         object_id = ObjectId(gridfs_id)
     except (InvalidId, TypeError):
         raise HTTPException(status_code=404, detail="Archivo no encontrado.")
+
+    record = database["patient_capture_records"].find_one({
+        "patient_id": patient_id,
+        "gridfs_id": str(object_id),
+    })
 
     bucket = GridFSBucket(database, bucket_name="patient_capture_images")
     try:
@@ -897,7 +959,15 @@ def admin_incident_file(
 
 
 @app.post("/logout")
-def logout():
+def logout(credentials=Depends(bearer_security)):
+    if credentials is None or not credentials.credentials:
+        return None
+    payload = decode_token(credentials.credentials)
+    if isinstance(payload, dict):
+        try:
+            revoke_access_token(payload)
+        except Exception:
+            logging.exception("No se pudo revocar el token al cerrar sesión.")
     return None
 
 
@@ -910,31 +980,82 @@ def get_profile(current_user=Depends(get_current_user)):
 def patch_profile(request: AuthRequest, current_user=Depends(get_current_user)):
     attrs = request.data.attributes
     updates = {}
-    if attrs.name:
-        updates["name"] = attrs.name
-    if attrs.email:
-        updates["email"] = attrs.email
-    if attrs.newPassword and attrs.newPassword == attrs.confirmPassword and len(attrs.newPassword) >= 8:
-        updates["password"] = hash_password(attrs.newPassword)
+    old_email = normalize_email(current_user.get("email", ""))
 
-    update_user(current_user["email"], updates)
-    updated_user = get_user_by_email(updates.get("email", current_user["email"]))
+    if attrs.name is not None:
+        name = attrs.name.strip()
+        if name:
+            if len(name) < 2 or len(name) > 120:
+                raise HTTPException(status_code=400, detail="El nombre debe tener entre 2 y 120 caracteres.")
+            updates["name"] = name
+
+    if attrs.email is not None and attrs.email.strip():
+        new_email = _validate_email(attrs.email)
+        if new_email != old_email:
+            duplicate = get_db().users.find_one({
+                "email": new_email,
+                "_id": {"$ne": current_user["_id"]},
+            })
+            if duplicate:
+                raise HTTPException(status_code=409, detail="Ya existe otra cuenta con ese correo.")
+            updates["email"] = new_email
+
+    if attrs.newPassword:
+        new_password = attrs.newPassword
+        if not isinstance(new_password, str) or len(new_password) < 8 or len(new_password) > 128:
+            raise HTTPException(
+                status_code=400,
+                detail="La nueva contraseña debe tener entre 8 y 128 caracteres.",
+            )
+        if new_password != attrs.confirmPassword:
+            raise HTTPException(status_code=400, detail="Las contraseñas no coinciden.")
+        updates["password"] = hash_password(new_password)
+    elif attrs.confirmPassword and not attrs.newPassword:
+        raise HTTPException(status_code=400, detail="Indica la nueva contraseña.")
+
+    if updates:
+        if not update_user_by_id(current_user["_id"], updates):
+            raise HTTPException(status_code=404, detail="Cuenta no encontrada.")
+        if "email" in updates or "password" in updates:
+            try:
+                delete_reset_token(old_email)
+            except Exception:
+                logging.exception("No se pudieron invalidar los tokens de recuperación anteriores.")
+
+    updated_user = get_user_by_id(str(current_user["_id"]))
+    if updated_user is None:
+        raise HTTPException(status_code=404, detail="Cuenta no encontrada.")
     return _user_to_json(updated_user)
+
+
+def _sanitize_reset_redirect(value) -> str:
+    default_base = (os.getenv("APP_URL_CLIENT") or "http://localhost:3000").rstrip("/")
+    default_url = f"{default_base}/auth/reset-password"
+    candidate = (value or "").strip()
+    if not candidate or "undefined" in candidate.lower():
+        return default_url
+    parsed = urlparse(candidate)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        return candidate
+    return default_url
 
 
 @app.post("/password-forgot")
 def password_forgot(request: AuthRequest):
     attrs = request.data.attributes
-    user = get_user_by_email(attrs.email)
+    email = (attrs.email or "").strip().lower()
+    if not email or not EMAIL_PATTERN.fullmatch(email):
+        raise HTTPException(status_code=400, detail="Introduce un correo electrónico válido.")
+    user = get_user_by_email(email)
     if not user:
         return None
 
     token = secrets.token_hex(20)
-    save_reset_token(attrs.email, token)
+    save_reset_token(email, token)
 
-    redirect_url = attrs.redirect_url or f"{os.getenv('APP_URL_CLIENT', 'http://localhost:3000')}/auth/reset-password"
-    reset_link = f"{redirect_url}?token={token}&email={attrs.email}"
-    send_reset_email(attrs.email, reset_link)
+    redirect_url = _sanitize_reset_redirect(attrs.redirect_url)
+    reset_link = f"{redirect_url}?{urlencode({'token': token, 'email': email})}"
+    send_reset_email(email, reset_link)
 
     return None
 
@@ -942,15 +1063,32 @@ def password_forgot(request: AuthRequest):
 @app.post("/password-reset")
 def password_reset(request: AuthRequest):
     attrs = request.data.attributes
-    found = get_reset_token(attrs.email, attrs.token)
+    email = (attrs.email or "").strip().lower()
+    if not email or not attrs.token:
+        raise HTTPException(status_code=400, detail="Token inválido o expirado")
+    found = get_reset_token(email, attrs.token)
     if not found:
         raise HTTPException(status_code=400, detail="Token inválido o expirado")
 
-    if len(attrs.password) < 8 or attrs.password != attrs.password_confirmation:
-        raise HTTPException(status_code=400, detail="La contraseña debe tener al menos 8 caracteres y coincidir")
+    password = attrs.password
+    if not isinstance(password, str) or len(password) < 8 or len(password) > 128:
+        raise HTTPException(
+            status_code=400,
+            detail="La contraseña debe tener al menos 8 caracteres y como máximo 128",
+        )
+    if password != attrs.password_confirmation:
+        raise HTTPException(
+            status_code=400,
+            detail="La contraseña debe tener al menos 8 caracteres y coincidir",
+        )
 
-    update_user(attrs.email, {"password": hash_password(attrs.password)})
-    delete_reset_token(attrs.email)
+    user = get_user_by_email(email)
+    if not user:
+        delete_reset_token(email)
+        raise HTTPException(status_code=400, detail="Token inválido o expirado")
+
+    update_user_by_id(user["_id"], {"password": hash_password(password)})
+    delete_reset_token(email)
     return None
 
 
@@ -1061,27 +1199,8 @@ async def upload_patient_captures(
     existing_batch = batches.find_one(
         {"patient_id": patient_id, "client_upload_id": client_upload_id}
     )
-    if existing_batch and existing_batch.get("status") == "completed":
-        captures = _capture_batch_captures(database, patient_id, client_upload_id)
-        if len(captures) >= int(existing_batch.get("total_files") or len(captures)):
-            try:
-                auto_resolve_upload_incidents(patient_id, client_upload_id, current_user)
-            except Exception:
-                logging.exception("No se pudieron cerrar las incidencias del lote ya sincronizado.")
-            return {
-                "message": f"{len(captures)} imagen(es) ya estaban guardadas correctamente.",
-                "captures": captures,
-                "client_upload_id": client_upload_id,
-                "already_synced": True,
-            }
-        # El lote figuraba como completo, pero faltan registros: se repara.
-        batches.update_one(
-            {"_id": existing_batch["_id"]},
-            {"$set": {"status": "processing", "updated_at": datetime.now(timezone.utc)}},
-        )
-
     existing_total = int(existing_batch.get("total_files") or 0) if existing_batch else 0
-    if existing_total and existing_total != len(files):
+    if existing_batch and existing_total and existing_total != len(files):
         raise HTTPException(
             status_code=409,
             detail=(
@@ -1089,7 +1208,6 @@ async def upload_patient_captures(
                 "No cambies la selección mientras haya un envío pendiente."
             ),
         )
-
     max_bytes = 8 * 1024 * 1024
     allowed_formats = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
     validated = []
@@ -1117,7 +1235,44 @@ async def upload_patient_captures(
             "filename": Path(upload.filename or "captura").name[:180],
             "content_type": allowed_formats[image_format],
             "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
         })
+
+    if existing_batch and existing_batch.get("status") == "completed":
+        captures = _capture_batch_captures(database, patient_id, client_upload_id)
+        if len(captures) >= (existing_total or len(captures)):
+            stored_hashes = [
+                entry.get("sha256") if isinstance(entry, dict) else None
+                for entry in (existing_batch.get("files") or [])
+            ]
+            if any(stored_hashes) and len(stored_hashes) == len(validated):
+                differs = any(
+                    expected and expected != item["sha256"]
+                    for expected, item in zip(stored_hashes, validated)
+                )
+                if differs:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "El lote ya existe con imágenes distintas. "
+                            "Usa un identificador de envío nuevo para una selección nueva."
+                        ),
+                    )
+            try:
+                auto_resolve_upload_incidents(patient_id, client_upload_id, current_user)
+            except Exception:
+                logging.exception("No se pudieron cerrar las incidencias del lote ya sincronizado.")
+            return {
+                "message": f"{len(captures)} imagen(es) ya estaban guardadas correctamente.",
+                "captures": captures,
+                "client_upload_id": client_upload_id,
+                "already_synced": True,
+            }
+        # El lote figuraba como completo, pero faltan registros: se repara.
+        batches.update_one(
+            {"_id": existing_batch["_id"]},
+            {"$set": {"status": "processing", "updated_at": datetime.now(timezone.utc)}},
+        )
 
     # Revalidar justo antes de persistir: la vinculación pudo desactivarse
     # mientras se validaban los archivos.
@@ -1232,6 +1387,7 @@ async def upload_patient_captures(
                 "client_upload_id": client_upload_id,
                 "file_index": index,
                 "upload_batch_id": str(batch_id),
+                "sha256": item["sha256"],
             }
             try:
                 records.insert_one(record)
@@ -1278,6 +1434,7 @@ async def upload_patient_captures(
                 "filename": item["filename"],
                 "size_bytes": item["size"],
                 "content_type": item["content_type"],
+                "sha256": item["sha256"],
                 "status": "stored" if record else "pending",
                 "gridfs_id": record.get("gridfs_id") if record else None,
             })
@@ -1364,6 +1521,7 @@ async def upload_patient_captures(
             "filename": item["filename"],
             "size_bytes": item["size"],
             "content_type": item["content_type"],
+            "sha256": item["sha256"],
             "status": "stored" if record else "pending",
             "gridfs_id": record.get("gridfs_id") if record else None,
         })
@@ -1425,8 +1583,10 @@ def list_patient_captures(patient_id: str, current_user=Depends(get_current_user
             sort=[("started_at", -1)],
         )
         if latest:
+            classification = latest.get("classification", latest.get("status"))
             item["analysis"] = {
-                "status": latest.get("classification", latest.get("status")),
+                "status": classification,
+                "classification": classification,
                 "readings": latest.get("readings", {}),
                 "review_reasons": latest.get("review_reasons", []),
                 "image_quality": latest.get("image_quality"),
@@ -1439,6 +1599,12 @@ def list_patient_captures(patient_id: str, current_user=Depends(get_current_user
             if latest_review:
                 item["analysis"]["readings"] = latest_review.get("corrected_readings", item["analysis"]["readings"])
                 item["analysis"]["reviewed"] = True
+                item["analysis"]["status"] = "reviewed"
+                reviewed_at = latest_review.get("reviewed_at")
+                if reviewed_at:
+                    item["analysis"]["reviewed_at"] = (
+                        reviewed_at.isoformat() if isinstance(reviewed_at, datetime) else reviewed_at
+                    )
         else:
             item["analysis"] = None
     return {"patient_id": patient_id, "captures": captures}
@@ -1507,6 +1673,76 @@ def patient_capture_analysis_history(patient_id: str, gridfs_id: str = None,
     }
 
 
+_CORRECTED_READING_LIMITS = {
+    "systolic_bp": (40.0, 300.0),
+    "diastolic_bp": (20.0, 200.0),
+    "heart_rate": (20.0, 300.0),
+    "spo2": (50.0, 100.0),
+}
+
+
+def _validate_corrected_readings(value) -> dict:
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=400, detail="Las mediciones corregidas deben ser un objeto.")
+    allowed = set(_CORRECTED_READING_LIMITS) | {"measurement_time", "units"}
+    unknown = sorted(str(key) for key in value if key not in allowed)
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail="Campos de medición no permitidos: " + ", ".join(unknown),
+        )
+    if not any(key in value for key in allowed):
+        raise HTTPException(status_code=400, detail="Debes indicar al menos una medición corregida.")
+
+    cleaned = {}
+    for key, (low, high) in _CORRECTED_READING_LIMITS.items():
+        if key not in value:
+            continue
+        raw = value.get(key)
+        if raw is None:
+            cleaned[key] = None
+            continue
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise HTTPException(status_code=400, detail=f"El campo {key} debe ser numérico o null.")
+        number = float(raw)
+        if not math.isfinite(number) or number < low or number > high:
+            raise HTTPException(
+                status_code=400,
+                detail=f"El campo {key} debe estar entre {int(low)} y {int(high)}.",
+            )
+        cleaned[key] = raw
+
+    if "measurement_time" in value:
+        measurement_time = value.get("measurement_time")
+        if measurement_time is not None:
+            if not isinstance(measurement_time, str) or len(measurement_time) > 64:
+                raise HTTPException(
+                    status_code=400,
+                    detail="measurement_time debe ser una fecha/hora ISO como texto o null.",
+                )
+        cleaned["measurement_time"] = measurement_time
+
+    if "units" in value:
+        units = value.get("units")
+        if units is not None:
+            if not isinstance(units, dict) or len(units) > 12:
+                raise HTTPException(status_code=400, detail="units debe ser un objeto pequeño de unidades.")
+            clean_units = {}
+            for unit_key, unit_value in units.items():
+                if (
+                    not isinstance(unit_key, str)
+                    or len(unit_key) > 32
+                    or not isinstance(unit_value, str)
+                    or len(unit_value) > 24
+                ):
+                    raise HTTPException(status_code=400, detail="units contiene valores no válidos.")
+                clean_units[unit_key] = unit_value
+            cleaned["units"] = clean_units
+        else:
+            cleaned["units"] = None
+    return cleaned
+
+
 @app.put("/doctor/patient-captures/{patient_id}/{gridfs_id}/review")
 def doctor_review_capture(patient_id: str, gridfs_id: str, request: CaptureReviewRequest,
                           current_user=Depends(get_current_user)):
@@ -1516,13 +1752,14 @@ def doctor_review_capture(patient_id: str, gridfs_id: str, request: CaptureRevie
     record = database.patient_capture_records.find_one({"patient_id": patient_id, "gridfs_id": gridfs_id})
     if record is None:
         raise HTTPException(status_code=404, detail="Captura no encontrada.")
+    corrected_readings = _validate_corrected_readings(request.corrected_readings)
     latest = database.capture_analysis_runs.find_one(
         {"patient_id": patient_id, "gridfs_id": gridfs_id}, sort=[("started_at", -1)])
     review = {
         "patient_id": patient_id, "gridfs_id": gridfs_id,
         "run_id": latest.get("_id") if latest else None,
         "original_readings": latest.get("readings", {}) if latest else {},
-        "corrected_readings": request.corrected_readings,
+        "corrected_readings": corrected_readings,
         "note": request.note.strip()[:2000],
         "reviewed_by": str(current_user["_id"]),
         "reviewed_at": datetime.now(timezone.utc),
@@ -1667,9 +1904,18 @@ async def ask_question(
         {"user_id": user_id, "conversation_id": conversation_id},
         {"_id": 0, "model": 1},
     )
-    model = request.model or (preference or {}).get("model") or llm_service.get_default_model()
-    if not llm_service.is_model_available(model):
-        raise HTTPException(status_code=400, detail="El modelo seleccionado no está disponible o no está configurado")
+    preference_model = (preference or {}).get("model")
+    if request.model:
+        model = request.model.strip()
+        if not llm_service.is_model_available(model):
+            raise HTTPException(status_code=400, detail="El modelo seleccionado no está disponible o no está configurado")
+    elif preference_model and llm_service.is_model_available(preference_model):
+        model = preference_model
+    else:
+        # Una preferencia guardada de un proveedor retirado no bloquea el chat:
+        # se usa el mejor modelo configurado en este momento (o el respaldo
+        # determinista si no hay ninguno).
+        model = llm_service.get_default_model()
 
     preferences.update_one(
         {"user_id": user_id, "conversation_id": conversation_id},
@@ -1689,6 +1935,7 @@ async def ask_question(
         "error": None,
         "user_id": user_id,
         "conversation_id": conversation_id,
+        "cancel_event": threading.Event(),
     }
 
     thread = threading.Thread(
@@ -1720,11 +1967,16 @@ async def cancel_task(task_id: str, current_user=Depends(get_current_user)):
     task = TASKS.get(task_id)
     if not task or task.get("user_id") != str(current_user["_id"]):
         return {"status": "not_found", "message": "La tarea no existe o ya finalizó"}
-    if task["status"] == "running" or task["status"] == "pending":
-        task["status"] = "cancelled"
-        task["answer"] = "Consulta cancelada por el usuario."
-        return {"status": "cancelled", "message": "Tarea cancelada correctamente"}
-    return {"status": task["status"], "message": "La tarea ya ha finalizado"}
+    with TASKS_LOCK:
+        if task["status"] in ("running", "pending"):
+            cancel_event = task.get("cancel_event")
+            if cancel_event is not None:
+                cancel_event.set()
+            task["status"] = "cancelled"
+            task["answer"] = "Consulta cancelada por el usuario."
+            task["error"] = None
+            return {"status": "cancelled", "message": "Tarea cancelada correctamente"}
+        return {"status": task["status"], "message": "La tarea ya ha finalizado"}
 
 
 @app.get("/documents")
@@ -1734,17 +1986,71 @@ async def list_docs(current_user=Depends(get_current_user)):
     return {"documentos": docs}
 
 
+def _remove_upload_file_quietly(path) -> bool:
+    """Elimina un archivo de subida; en Windows reintenta si está en solo lectura."""
+    try:
+        os.remove(path)
+        return True
+    except FileNotFoundError:
+        return False
+    except PermissionError:
+        try:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            os.remove(path)
+            return True
+        except OSError:
+            logging.exception("No se pudo retirar el archivo %s", path)
+            return False
+    except OSError:
+        logging.exception("No se pudo retirar el archivo %s", path)
+        return False
+
+
+def _is_inside_upload_dir(path_value) -> bool:
+    if not path_value:
+        return False
+    try:
+        upload_root = Path(UPLOAD_DIR).resolve()
+        candidate = Path(path_value).resolve()
+        return candidate.parent == upload_root
+    except (OSError, ValueError):
+        return False
+
+
 @app.delete("/documents/{id}")
 async def delete_doc(id: str, current_user=Depends(get_current_user)):
     require_role(current_user, "medico", "admin")
     try:
-        deleted = delete_document_node(id)
-        if not deleted:
-            return {"message": f"Documento con ID {id} no encontrado"}
-        return {"message": f"Documento con ID {id} eliminado correctamente"}
-    except Exception as e:
-        logging.exception(f"Error al eliminar documento: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        object_id = ObjectId(id)
+    except (InvalidId, TypeError):
+        raise HTTPException(status_code=404, detail="Documento no encontrado.")
+
+    database = get_db()
+    document = delete_document_node(id)
+    if not document:
+        raise HTTPException(status_code=404, detail="Documento no encontrado.")
+
+    datasets_removed = 0
+    sha256 = document.get("sha256")
+    if sha256:
+        result = database.datasets.delete_many({"sha256": sha256})
+        datasets_removed = int(getattr(result, "deleted_count", 0))
+
+    file_removed = False
+    raw_path = document.get("ruta")
+    if _is_inside_upload_dir(raw_path):
+        try:
+            candidate = Path(raw_path).resolve()
+            if candidate.is_file():
+                file_removed = _remove_upload_file_quietly(candidate)
+        except (OSError, ValueError):
+            logging.exception("No se pudo eliminar el archivo del documento %s", id)
+
+    return {
+        "message": f"Documento con ID {id} eliminado correctamente",
+        "datasets_removed": datasets_removed,
+        "file_removed": file_removed,
+    }
 
 
 @app.delete("/admin/uploads/clear")
@@ -1756,6 +2062,7 @@ def clear_uploaded_files(current_user=Depends(get_current_user)):
     upload_root = Path(UPLOAD_DIR).resolve()
     upload_root.mkdir(parents=True, exist_ok=True)
     removed_files = 0
+    failed_files = 0
     removed_records = 0
 
     for item in upload_root.iterdir():
@@ -1764,9 +2071,12 @@ def clear_uploaded_files(current_user=Depends(get_current_user)):
             if resolved.parent != upload_root:
                 continue
             if item.is_file() or item.is_symlink():
-                item.unlink()
-                removed_files += 1
+                if _remove_upload_file_quietly(item):
+                    removed_files += 1
+                elif item.exists():
+                    failed_files += 1
         except OSError:
+            failed_files += 1
             logging.exception("No se pudo eliminar el archivo %s durante la limpieza.", item)
 
     database = get_db()
@@ -1786,6 +2096,7 @@ def clear_uploaded_files(current_user=Depends(get_current_user)):
         "status": "cleaned",
         "directory": str(upload_root),
         "files_removed": removed_files,
+        "files_failed": failed_files,
         "document_records_removed": removed_records,
         "historical_datasets_preserved": True,
         "message": "Carpeta de subidas vaciada. Los datasets históricos se conservaron.",
@@ -1904,10 +2215,7 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
                 file_hash,
             )
         except ExcelParseError as exc:
-            try:
-                os.remove(file_path)
-            except OSError:
-                logging.exception("No se pudo retirar el Excel cuyo procesamiento falló.")
+            _remove_upload_file_quietly(file_path)
             raise HTTPException(status_code=422, detail=str(exc))
         except Exception:
             logging.exception("Error procesando el archivo Excel.")
@@ -1922,10 +2230,7 @@ async def upload_file(file: UploadFile = File(...), current_user=Depends(get_cur
 
         if not parse_success:
             # No dejar archivos fallidos en la carpeta de documentos válidos.
-            try:
-                os.remove(file_path)
-            except OSError:
-                logging.exception("No se pudo retirar el archivo cuyo procesamiento falló.")
+            _remove_upload_file_quietly(file_path)
             raise HTTPException(
                 status_code=422,
                 detail="El archivo llegó al servidor, pero no pudo importarse correctamente. No se registró como documento válido.",
@@ -2056,8 +2361,45 @@ def _is_simple_greeting(question: str) -> bool:
 
 # ── LLM question processing ──────────────────────────
 
+def _task_cancelled(task: dict) -> bool:
+    if task.get("status") == "cancelled":
+        return True
+    event = task.get("cancel_event")
+    return bool(event is not None and event.is_set())
+
+
+def _mark_task_running(task_id: str) -> bool:
+    task = TASKS.get(task_id)
+    if task is None:
+        return False
+    with TASKS_LOCK:
+        if _task_cancelled(task):
+            return False
+        if task.get("status") == "pending":
+            task["status"] = "running"
+        return True
+
+
+def _finish_question_task(task_id: str, *, answer=None, error=None, source=None) -> bool:
+    task = TASKS.get(task_id)
+    if task is None:
+        return False
+    with TASKS_LOCK:
+        if _task_cancelled(task):
+            return False
+        task["status"] = "error" if error is not None else "finished"
+        if answer is not None:
+            task["answer"] = answer
+        if error is not None:
+            task["error"] = error
+        if source is not None:
+            task["source"] = source
+        return True
+
+
 def _process_question_task(task_id: str, question: str, model: str = None):
-    TASKS[task_id]["status"] = "running"
+    if not _mark_task_running(task_id):
+        return
     dataset = None
 
     try:
@@ -2084,11 +2426,13 @@ def _process_question_task(task_id: str, question: str, model: str = None):
             dataset = get_latest_dataset()
 
             if not dataset:
-                TASKS[task_id]["status"] = "finished"
-                TASKS[task_id]["source"] = "sin_dataset"
-                TASKS[task_id]["answer"] = (
-                    "No hay datos cargados todavía. Sube el registro diario en "
-                    "Excel para poder responder con las cifras del periodo."
+                _finish_question_task(
+                    task_id,
+                    source="sin_dataset",
+                    answer=(
+                        "No hay datos cargados todavía. Sube el registro diario en "
+                        "Excel para poder responder con las cifras del periodo."
+                    ),
                 )
                 logging.info(
                     "Pregunta sin dataset cargado | tarea=%s", task_id
@@ -2099,14 +2443,16 @@ def _process_question_task(task_id: str, question: str, model: str = None):
                 if _reindexar_dataset_antiguo(dataset):
                     dataset = get_latest_dataset()
                 else:
-                    TASKS[task_id]["status"] = "finished"
-                    TASKS[task_id]["source"] = "dataset_antiguo"
-                    TASKS[task_id]["answer"] = (
-                        "Los datos cargados están en un formato anterior y no "
-                        "puedo calcular las cifras con fiabilidad. Vuelve a "
-                        "subir el mismo archivo Excel en la sección de carga: "
-                        "se reindexará automáticamente y el chat responderá con "
-                        "los totales correctos."
+                    _finish_question_task(
+                        task_id,
+                        source="dataset_antiguo",
+                        answer=(
+                            "Los datos cargados están en un formato anterior y no "
+                            "puedo calcular las cifras con fiabilidad. Vuelve a "
+                            "subir el mismo archivo Excel en la sección de carga: "
+                            "se reindexará automáticamente y el chat responderá con "
+                            "los totales correctos."
+                        ),
                     )
                     logging.info(
                         "Dataset antiguo sin archivo disponible; se pide volver "
@@ -2117,9 +2463,11 @@ def _process_question_task(task_id: str, question: str, model: str = None):
 
             decision = responder_pregunta(question, dataset=dataset)
             if decision:
-                TASKS[task_id]["status"] = "finished"
-                TASKS[task_id]["answer"] = decision["answer"]
-                TASKS[task_id]["source"] = "analytics"
+                _finish_question_task(
+                    task_id,
+                    answer=decision["answer"],
+                    source="analytics",
+                )
                 logging.info(
                     "Pregunta respondida por analítica | tarea=%s | intent=%s",
                     task_id,
@@ -2151,6 +2499,8 @@ def _process_question_task(task_id: str, question: str, model: str = None):
         effective_model = model or llm_service.get_default_model()
 
         try:
+            if not effective_model:
+                raise RuntimeError("No hay ningún proveedor LLM configurado.")
             respuesta = llm_service.chat(
                 effective_model,
                 messages=[
@@ -2171,15 +2521,17 @@ def _process_question_task(task_id: str, question: str, model: str = None):
                 if dataset
                 else None
             )
-            TASKS[task_id]["status"] = "finished"
-            TASKS[task_id]["source"] = "analytics_fallback"
-            TASKS[task_id]["answer"] = (
-                fallback["answer"]
-                if fallback
-                else (
-                    "No hay datos cargados todavía. Sube el registro diario "
-                    "en Excel para poder responder con las cifras del periodo."
-                )
+            _finish_question_task(
+                task_id,
+                source="analytics_fallback",
+                answer=(
+                    fallback["answer"]
+                    if fallback
+                    else (
+                        "No hay datos cargados todavía. Sube el registro diario "
+                        "en Excel para poder responder con las cifras del periodo."
+                    )
+                ),
             )
             return
 
@@ -2197,6 +2549,7 @@ def _process_question_task(task_id: str, question: str, model: str = None):
 
         # El modelo a veces ignora el contexto y contesta que no hay datos.
         # Si el dataset está cargado, se reemplaza por el resumen calculado.
+        fallback_source = None
         texto_modelo = answer_text.lower()
         frases_sin_datos = (
             "no tengo informaci",
@@ -2212,14 +2565,13 @@ def _process_question_task(task_id: str, question: str, model: str = None):
                     "determinista del dataset."
                 )
                 answer_text = fallback["answer"]
-                TASKS[task_id]["source"] = "analytics_fallback"
+                fallback_source = "analytics_fallback"
 
         # =====================================================
         # 6. Guardar resultado
         # =====================================================
 
-        TASKS[task_id]["status"] = "finished"
-        TASKS[task_id]["answer"] = answer_text
+        _finish_question_task(task_id, answer=answer_text, source=fallback_source)
 
         logging.info(
             "Pregunta procesada correctamente: %s",
@@ -2231,8 +2583,12 @@ def _process_question_task(task_id: str, question: str, model: str = None):
             f"Error procesando pregunta {task_id}: {e}"
         )
 
-        TASKS[task_id]["status"] = "error"
-        TASKS[task_id]["error"] = str(e)
+        task = TASKS.get(task_id)
+        if task is not None:
+            with TASKS_LOCK:
+                if not _task_cancelled(task):
+                    task["status"] = "error"
+                    task["error"] = str(e)
 
 
 # Register the clinical API before the SPA fallback so API paths are never shadowed.

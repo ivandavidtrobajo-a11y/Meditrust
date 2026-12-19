@@ -44,31 +44,32 @@ function Register() {
   const changeHandler = (e) => {
     setInputs({
       ...inputs,
-      [e.target.name]: e.target.value,
+      [e.target.name]: e.target.type === "checkbox" ? e.target.checked : e.target.value,
     });
+    setErrors((previous) => ({ ...previous, [`${e.target.name}Error`]: false, error: false, errorText: "" }));
   };
 
   const submitHandler = async (e) => {
     e.preventDefault();
 
-    const mailFormat = /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w{2,3})+$/;
+    const mailFormat = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-    if (inputs.name.trim().length === 0) {
+    if (inputs.name.trim().length < 2 || inputs.name.trim().length > 120) {
       setErrors({ ...errors, nameError: true });
       return;
     }
 
-    if (inputs.email.trim().length === 0 || !inputs.email.trim().match(mailFormat)) {
+    if (inputs.email.trim().length === 0 || !mailFormat.test(inputs.email.trim())) {
       setErrors({ ...errors, emailError: true });
       return;
     }
 
-    if (inputs.password.trim().length < 8) {
+    if (inputs.password.length < 8 || inputs.password.length > 128) {
       setErrors({ ...errors, passwordError: true });
       return;
     }
 
-    if (inputs.agree === false) {
+    if (inputs.agree !== true) {
       setErrors({ ...errors, agreeError: true });
       return;
     }
@@ -113,7 +114,10 @@ function Register() {
         errorText: "",
       });
     } catch (err) {
-      const message = err?.message || "Error al registrar. Revisa la consola.";
+      const message = err?.detail
+        || err?.errors?.email?.[0]
+        || err?.message
+        || "Error al registrar. Inténtalo de nuevo.";
       setErrors({ ...errors, error: true, errorText: message });
       console.error("Register error:", err);
     }
@@ -161,7 +165,7 @@ function Register() {
               />
               {errors.nameError && (
                 <MDTypography variant="caption" color="error" fontWeight="light">
-                  El nombre no puede estar vacío
+                  El nombre debe tener entre 2 y 120 caracteres
                 </MDTypography>
               )}
             </MDBox>
@@ -201,7 +205,7 @@ function Register() {
               />
               {errors.passwordError && (
                 <MDTypography variant="caption" color="error" fontWeight="light">
-                  La contraseña debe tener al menos 8 caracteres
+                  La contraseña debe tener entre 8 y 128 caracteres
                 </MDTypography>
               )}
             </MDBox>
