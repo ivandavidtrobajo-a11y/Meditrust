@@ -176,7 +176,7 @@ class GeminiProvider:
                         "Content-Type": "application/json",
                     },
                     json=payload,
-                    timeout=(15, 90),
+                    timeout=(15, 180),
                 )
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
                 logging.warning(
