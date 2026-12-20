@@ -51,7 +51,7 @@ function ImageZoomDialog({ open, image, onClose, title = "Imagen original" }) {
       >
         <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1, width: "100%" }}>
           <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography variant="subtitle1" fontWeight={700} noWrap>
+            <Typography variant="subtitle1" fontWeight={700} noWrap sx={{ color: "#fff" }}>
               {image?.name || title}
             </Typography>
             <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.7)" }}>
@@ -106,7 +106,11 @@ function ImageZoomDialog({ open, image, onClose, title = "Imagen original" }) {
             variant="text"
             onClick={() => setZoom(1)}
             startIcon={<RestartAltOutlinedIcon />}
-            sx={{ color: "rgba(255,255,255,0.85)" }}
+            sx={{
+              color: "rgba(255,255,255,0.85)",
+              "&:hover": { color: "#fff", backgroundColor: "rgba(255,255,255,0.08)" },
+              "&:focus-visible": { color: "#fff", outline: "2px solid #fff", outlineOffset: 2 },
+            }}
           >
             Restablecer
           </Button>

@@ -84,11 +84,11 @@ function ForgotPassword() {
           coloredShadow="success"
           mx={2}
           mt={-3}
-          py={2}
+          p={3}
           mb={1}
           textAlign="center"
         >
-          <MDTypography variant="h3" fontWeight="medium" color="white" mt={1}>
+          <MDTypography variant="h4" fontWeight="medium" color="white" mt={1}>
             Recuperar contraseña
           </MDTypography>
           <MDTypography display="block" variant="button" color="white" my={1}>
