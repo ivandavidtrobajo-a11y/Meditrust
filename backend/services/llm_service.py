@@ -176,21 +176,20 @@ class GeminiProvider:
                         "Content-Type": "application/json",
                     },
                     json=payload,
-                    timeout=(15, 180),
+                    timeout=(15, 120),
                 )
             except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
                 logging.warning(
                     "Gemini connection attempt %s/%s failed for model %s: %s",
                     attempt + 1, self.MAX_ATTEMPTS, model_id, exc,
                 )
-                if attempt + 1 >= self.MAX_ATTEMPTS:
-                    raise RuntimeError(
-                        f"Gemini no respondió después de {self.MAX_ATTEMPTS} intentos. "
-                        "La conexión agotó el tiempo de espera. Inténtalo de nuevo más tarde."
-                    ) from exc
-                import time
-                time.sleep(2 ** attempt)
-                continue
+                # Un timeout de lectura no se reintenta: el backend prefiere
+                # responder con el resumen determinista antes que dejar la
+                # consulta en "running" durante varios minutos.
+                raise RuntimeError(
+                    "Gemini no respondió dentro del tiempo máximo permitido. "
+                    "Se usará el resumen calculado del dataset."
+                ) from exc
 
             if response.status_code in self.RETRYABLE_STATUS_CODES:
                 try:
