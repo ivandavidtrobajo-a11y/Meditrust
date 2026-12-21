@@ -71,7 +71,10 @@ Las capturas de pacientes se almacenan primero en MongoDB GridFS. Cada imagen ge
 - `HF_API_TOKEN`, `HF_DEFAULT_MODEL`: adaptador Hugging Face opcional.
 - `CAPTURE_MODELS_JSON`: catálogo JSON opcional que controla los modelos que el médico puede seleccionar. Si se define, reemplaza el catálogo generado desde las credenciales disponibles.
 - `SMARTWATCH_CLINICAL_RULES_JSON`: reglas clínicas JSON aprobadas por profesionales sanitarios. Sin reglas configuradas, las capturas legibles quedan en revisión clínica; el sistema no las etiqueta como normales.
-- `CAPTURE_ANALYSIS_MAX_ATTEMPTS`: máximo de intentos por tarea (5 por defecto).
+- `CAPTURE_ANALYSIS_MAX_ATTEMPTS`: máximo de intentos por tarea (6 por defecto).
+- `CAPTURE_ANALYSIS_RETRY_BASE_SECONDS` y `CAPTURE_ANALYSIS_RETRY_MAX_SECONDS`: espera creciente entre reintentos de una tarea (15 s inicial y tope de 120 s por defecto).
+- `CAPTURE_PROVIDER_HTTP_ATTEMPTS` y `CAPTURE_PROVIDER_RETRY_SECONDS`: reintentos inmediatos ante HTTP 429/5xx transitorios del proveedor (3 intentos con 1,5 s inicial por defecto). Los timeouts de lectura no se reintentan en la misma llamada.
+- `CAPTURE_ANALYSIS_CONCURRENCY`: tareas de análisis procesadas a la vez (2 por defecto).
 - `CAPTURE_ANALYSIS_POLL_SECONDS`: intervalo de consulta de la cola (3 segundos por defecto).
 - `CAPTURE_ANALYSIS_LEASE_MINUTES`: tiempo tras el que una tarea bloqueada se puede recuperar (10 minutos por defecto).
 

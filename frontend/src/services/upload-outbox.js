@@ -196,17 +196,48 @@ export function isRetryableFailure(status) {
 }
 
 export function nextRetryAt(attempts) {
-  const exponent = Math.max(0, Math.min(Number(attempts || 1) - 1, 6));
-  const delay = Math.min(30_000 * 2 ** exponent, 15 * 60_000);
+  const exponent = Math.max(0, Math.min(Number(attempts || 1) - 1, 5));
+  const delay = Math.min(10_000 * 2 ** exponent, 5 * 60_000);
   return new Date(Date.now() + delay).toISOString();
 }
+
+const NETWORK_ERROR_PATTERN =
+  /failed to fetch|networkerror|network error|load failed|network request failed|err_internet|err_connection|err_name|err_timed_out|econn|timed out|timeout|abort/i;
+
+/** Traduce fallos de red/tiempo de espera a un mensaje accionable en español. */
+export function friendlyUploadError(error) {
+  const raw = String(error?.message || error || "");
+  if (error?.name === "AbortError" || /abort/i.test(raw)) {
+    return "El envío tardó demasiado y se canceló. Se reintentará automáticamente.";
+  }
+  if (NETWORK_ERROR_PATTERN.test(raw) || error?.name === "TypeError") {
+    return "No se pudo conectar con el servidor. Comprueba tu conexión a internet.";
+  }
+  return "No se pudo conectar con el servidor. Comprueba tu conexión a internet.";
+}
+
+export function friendlyHttpError(status, detail) {
+  if (status === 408 || status === 504) {
+    return "El servidor tardó demasiado en responder. La imagen se reintentará automáticamente.";
+  }
+  if (status === 502 || status === 503) {
+    return "El servidor está temporalmente ocupado. La imagen se reintentará automáticamente.";
+  }
+  if (status === 429) {
+    return "Hay demasiadas solicitudes en este momento. La imagen se reintentará automáticamente.";
+  }
+  if (detail) return detail;
+  return `La API respondió con el estado ${status}.`;
+}
+
+const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000;
 
 /**
  * Envía un lote completo. El backend responde con las capturas existentes si
  * el lote ya se había sincronizado, por lo que esta función es segura ante
  * respuestas perdidas.
  */
-export async function uploadOutboxItem(item, apiBase) {
+export async function uploadOutboxItem(item, apiBase, options = {}) {
   const formData = new FormData();
   formData.append("patient_id", item.patient_id);
   formData.append("patient_name", item.patient_name || "");
@@ -218,17 +249,24 @@ export async function uploadOutboxItem(item, apiBase) {
     formData.append("files", file, entry?.name || file?.name || `captura-${index + 1}`);
   });
 
+  const timeoutMs = Number(options.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS);
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer =
+    controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
   try {
     const response = await authenticatedFetch(`${apiBase}/patient-captures/`, {
       method: "POST",
       body: formData,
+      ...(controller ? { signal: controller.signal } : {}),
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       return {
         ok: false,
         status: response.status,
-        error: body.detail || `La API respondió con el estado ${response.status}.`,
+        error: friendlyHttpError(response.status, typeof body.detail === "string" ? body.detail : ""),
+        technical_error: typeof body.detail === "string" ? body.detail : "",
         body,
       };
     }
@@ -237,8 +275,11 @@ export async function uploadOutboxItem(item, apiBase) {
     return {
       ok: false,
       status: 0,
-      error: error?.message || "No se pudo conectar con el servidor.",
+      error: friendlyUploadError(error),
+      technical_error: String(error?.message || error || ""),
       body: {},
     };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }

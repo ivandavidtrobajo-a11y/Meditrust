@@ -10,8 +10,106 @@ logger = logging.getLogger(__name__)
 PROMPT_VERSION = "capture-extraction-v1"
 SYSTEM_PROMPT = """Extrae exclusivamente datos visibles de la imagen. No diagnostiques ni infieras enfermedades. Devuelve JSON válido: {"readings":{"systolic_bp":null,"diastolic_bp":null,"heart_rate":null,"spo2":null,"measurement_time":null,"units":{}},"image_quality":"readable|unreadable|partial","uncertainties":[],"notes":""}. Valores numéricos como números; ausentes como null. No emitas recomendaciones clínicas."""
 
+RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}
+
+
 def now():
     return datetime.now(timezone.utc)
+
+
+def _env_int(name, default, minimum=1, maximum=None):
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+    value = max(minimum, value)
+    if maximum is not None:
+        value = min(value, maximum)
+    return value
+
+
+def _env_float(name, default, minimum=0.0, maximum=None):
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+    value = max(minimum, value)
+    if maximum is not None:
+        value = min(value, maximum)
+    return value
+
+
+def _provider_http_attempts():
+    return _env_int("CAPTURE_PROVIDER_HTTP_ATTEMPTS", 3, 1, 5)
+
+
+def _provider_retry_seconds():
+    return _env_float("CAPTURE_PROVIDER_RETRY_SECONDS", 1.5, 0.0, 10.0)
+
+
+def _max_attempts():
+    return _env_int("CAPTURE_ANALYSIS_MAX_ATTEMPTS", 6, 1, 10)
+
+
+def _retry_delay_seconds(attempts):
+    """Espera entre reintentos del trabajo de análisis (15s, 30s, 60s, 120s...)."""
+    base = _env_float("CAPTURE_ANALYSIS_RETRY_BASE_SECONDS", 15.0, 0.0, 600.0)
+    cap = _env_float("CAPTURE_ANALYSIS_RETRY_MAX_SECONDS", 120.0, 0.0, 3600.0)
+    exponent = min(max(int(attempts or 1) - 1, 0), 10)
+    return min(cap, base * (2 ** exponent))
+
+
+def _retry_after_seconds(response):
+    if response is None:
+        return None
+    value = getattr(response, "headers", {}).get("Retry-After")
+    try:
+        return max(0.0, min(float(value), 10.0))
+    except (TypeError, ValueError):
+        return None
+
+
+def _post_with_retries(url, *, headers, json_payload, timeout, provider):
+    """Reintenta errores transitorios del proveedor sin bloquear al trabajador.
+
+    Los HTTP 429/5xx suelen responderse en segundos, así que se reintentan de
+    inmediato con una espera corta. Los timeouts de lectura no se reintentan
+    aquí: se devuelven al reintento programado del trabajo para no retener el
+    hilo hasta seis minutos por una sola captura.
+    """
+    attempts = _provider_http_attempts()
+    base_delay = _provider_retry_seconds()
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        try:
+            response = requests.post(url, headers=headers, json=json_payload, timeout=timeout)
+        except requests.Timeout:
+            raise
+        except requests.ConnectionError as exc:
+            last_error = exc
+            if attempt >= attempts:
+                raise
+            sleep_for = base_delay * (2 ** (attempt - 1))
+            logger.warning(
+                "Reintento %s/%s de %s tras error de conexión: %s",
+                attempt + 1, attempts, provider, exc,
+            )
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+            continue
+        if response.status_code in RETRYABLE_HTTP_STATUS and attempt < attempts:
+            sleep_for = _retry_after_seconds(response)
+            if sleep_for is None:
+                sleep_for = base_delay * (2 ** (attempt - 1))
+            logger.warning(
+                "%s respondió HTTP %s; reintento %s/%s en %.1fs",
+                provider, response.status_code, attempt + 1, attempts, sleep_for,
+            )
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+            continue
+        return response
+    raise last_error or RuntimeError("El proveedor no respondió tras varios intentos.")
 
 def rules():
     try:
@@ -50,7 +148,13 @@ def call_provider(provider,model,image_bytes,mime):
         headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"}
         if provider=="openrouter":
             headers["X-Title"]="Meditrust"
-        response=requests.post(url,headers=headers,json={"model":model,"temperature":0,"max_tokens":1200,"messages":[{"role":"system","content":SYSTEM_PROMPT},{"role":"user","content":user_content}]},timeout=(15,120))
+        response=_post_with_retries(
+            url,
+            headers=headers,
+            json_payload={"model":model,"temperature":0,"max_tokens":1200,"messages":[{"role":"system","content":SYSTEM_PROMPT},{"role":"user","content":user_content}]},
+            timeout=(15,120),
+            provider=provider,
+        )
         response.raise_for_status()
         raw=response.json()
         return raw["choices"][0]["message"]["content"],raw
@@ -59,15 +163,26 @@ def call_provider(provider,model,image_bytes,mime):
         if not key:
             raise RuntimeError("Falta GEMINI_API_KEY.")
         payload={"systemInstruction":{"parts":[{"text":SYSTEM_PROMPT}]},"contents":[{"role":"user","parts":[{"text":"Extrae las mediciones visibles."},{"inlineData":{"mimeType":mime,"data":encoded}}]}],"generationConfig":{"temperature":0,"maxOutputTokens":1200,"responseMimeType":"application/json"}}
-        response=requests.post("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",headers={"x-goog-api-key":key,"Content-Type":"application/json"},json=payload,timeout=(15,120))
+        response=_post_with_retries(
+            "https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",
+            headers={"x-goog-api-key":key,"Content-Type":"application/json"},
+            json_payload=payload,
+            timeout=(15,120),
+            provider=provider,
+        )
         response.raise_for_status()
         raw=response.json()
         return "".join(p.get("text","") for p in raw["candidates"][0]["content"]["parts"]),raw
     raise ValueError("Proveedor no permitido.")
 
 def classify(readings,quality,uncertainties):
-    if quality!="readable" or uncertainties:
-        return "analysis_failed",["La imagen o su interpretación requieren revisión."]
+    if quality!="readable":
+        return "analysis_failed",["La imagen no se pudo leer con claridad para extraer las mediciones."]
+    if uncertainties:
+        # La imagen es legible y las mediciones se extrajeron, pero el modelo
+        # dejó dudas: requiere revisión médica, no es un fallo de análisis.
+        reasons=[str(item).strip() for item in uncertainties if str(item).strip()]
+        return "needs_review", reasons or ["La interpretación requiere revisión médica."]
     configured=rules()
     if not configured:
         return "needs_review",["No hay criterios clínicos aprobados configurados."]
@@ -208,12 +323,20 @@ def _report_analysis_incident(
 class CaptureAnalysisManager:
     def __init__(self):
         self.thread=None
+        self.threads=[]
         self.stop_event=threading.Event()
     def start(self):
-        if self.thread and self.thread.is_alive(): return
+        if any(thread.is_alive() for thread in self.threads): return
         self.stop_event.clear()
-        self.thread=threading.Thread(target=self.loop,name="capture-analysis-worker",daemon=True)
-        self.thread.start()
+        # Varios lotes de capturas pueden esperar al proveedor a la vez; el
+        # trabajo es E/S, así que unos pocos hilos reducen la espera en cola.
+        concurrency=_env_int("CAPTURE_ANALYSIS_CONCURRENCY", 2, 1, 4)
+        self.threads=[]
+        for index in range(concurrency):
+            thread=threading.Thread(target=self.loop,name=f"capture-analysis-worker-{index+1}",daemon=True)
+            self.threads.append(thread)
+            thread.start()
+        self.thread=self.threads[0]
     def enqueue(self,patient_id,gridfs_id,filename,provider=None,model=None,actor_id=None,job_type="automatic"):
         # El proveedor automático es configurable por entorno. Los reanálisis
         # manuales conservan el proveedor/modelo explícitos enviados por el médico.
@@ -228,7 +351,7 @@ class CaptureAnalysisManager:
         model_variable,default_model=model_env[provider]
         model=model or os.getenv(model_variable,default_model)
         db=get_db(); stamp=now()
-        result=db.capture_analysis_jobs.insert_one({"patient_id":patient_id,"gridfs_id":gridfs_id,"filename":filename,"provider":provider,"model":model,"status":"queued","attempts":0,"max_attempts":int(os.getenv("CAPTURE_ANALYSIS_MAX_ATTEMPTS", "5")),"created_at":stamp,"updated_at":stamp,"next_attempt_at":stamp,"requested_by":actor_id,"job_type":job_type})
+        result=db.capture_analysis_jobs.insert_one({"patient_id":patient_id,"gridfs_id":gridfs_id,"filename":filename,"provider":provider,"model":model,"status":"queued","attempts":0,"max_attempts":_max_attempts(),"created_at":stamp,"updated_at":stamp,"next_attempt_at":stamp,"requested_by":actor_id,"job_type":job_type})
         db.patient_capture_records.update_one({"patient_id":patient_id,"gridfs_id":gridfs_id},{"$set":{"analysis_status":"queued","analysis_updated_at":stamp}})
         return str(result.inserted_id)
     def claim(self):
@@ -297,7 +420,7 @@ class CaptureAnalysisManager:
                     },
                     run_id=run_id,
                     attempts=int(job.get("attempts",0))+1,
-                    max_attempts=int(job.get("max_attempts",5)),
+                    max_attempts=int(job.get("max_attempts") or _max_attempts()),
                     final=True,
                 )
         except Exception as exc:
@@ -309,10 +432,11 @@ class CaptureAnalysisManager:
             response=getattr(exc,"response",None)
             response_status=getattr(response,"status_code",None)
             permanent=code in {"provider_auth_error","provider_model_not_found","model_invalid_response"}
-            final=attempts>=int(job.get("max_attempts",5)) or permanent
+            max_attempts=int(job.get("max_attempts") or _max_attempts())
+            final=attempts>=max_attempts or permanent
             detail=_analysis_error_detail(exc)
             db.capture_analysis_runs.update_one({"_id":run_id},{"$set":{"status":"provider_error","error":detail,"error_code":code,"error_stage":stage,"finished_at":finished}})
-            delay=min(3600,30*(2**(attempts-1)))
+            delay=_retry_delay_seconds(attempts)
             job_update={"status":"failed" if final else "retry","attempts":attempts,"last_error":detail,"last_error_code":code,"last_error_stage":stage,"updated_at":finished}
             next_retry_at=finished+timedelta(seconds=delay)
             if not final:
@@ -334,7 +458,7 @@ class CaptureAnalysisManager:
                 },
                 run_id=run_id,
                 attempts=attempts,
-                max_attempts=int(job.get("max_attempts",5)),
+                max_attempts=max_attempts,
                 final=final,
             )
     def history(self,patient_id,gridfs_id=None,include_raw=False):

@@ -12,6 +12,7 @@ import {
   updateOutboxItem,
   uploadOutboxItem,
 } from "services/upload-outbox";
+import { prepareCaptureFile } from "services/image-compress";
 import {
   Alert, Box, Card, CardContent, Chip, CircularProgress, Dialog, DialogContent,
   DialogTitle, Divider, Grid, IconButton, Stack, TextField, Typography, Button,
@@ -67,9 +68,11 @@ export default function PatientCapture() {
   const [outboxItems, setOutboxItems] = useState([]);
   const [outboxError, setOutboxError] = useState("");
   const [outboxBusy, setOutboxBusy] = useState(false);
+  const [preparingFiles, setPreparingFiles] = useState(false);
   const syncingRef = useRef(false);
   const syncOutboxRef = useRef(null);
   const imageUrlsRef = useRef({});
+  const historySeqRef = useRef(0);
 
   const canUpload = relationshipStatus === "active";
   const selectedCapture = history.find((capture) => capture.gridfs_id === selectedCaptureId) || null;
@@ -152,61 +155,92 @@ export default function PatientCapture() {
     Object.values(imageUrlsRef.current).forEach((url) => URL.revokeObjectURL(url));
   }, []);
 
-  const addFiles = (event) => {
+  const addFiles = async (event) => {
+    const input = event.target;
+    const incoming = Array.from(input.files || []);
+    input.value = "";
     if (!canUpload) {
       setError("Necesitas tener un médico vinculado activo para subir nuevas capturas.");
-      event.target.value = "";
       return;
     }
-    const incoming = Array.from(event.target.files || []);
+    if (!incoming.length) return;
     setError("");
     setMessage(null);
 
-    if (files.length + incoming.length > MAX_FILES) {
+    if (filesRef.current.length + incoming.length > MAX_FILES) {
       setError("Puedes enviar un máximo de 5 imágenes por operación.");
-      event.target.value = "";
       return;
     }
 
     const invalidType = incoming.find((file) => !ACCEPTED_TYPES.includes(file.type));
     if (invalidType) {
       setError("Formato no admitido. Utiliza imágenes JPG, PNG o WEBP.");
-      event.target.value = "";
       return;
     }
 
     const tooLarge = incoming.find((file) => file.size > MAX_FILE_BYTES);
     if (tooLarge) {
       setError("Cada imagen debe pesar como máximo 8 MB.");
-      event.target.value = "";
       return;
     }
 
-    setFiles((previous) => [
-      ...previous,
-      ...incoming.map((file) => ({ file, preview: URL.createObjectURL(file) })),
-    ]);
-    event.target.value = "";
+    setPreparingFiles(true);
+    try {
+      // Las fotos grandes se reducen antes de guardarlas o enviarlas.
+      const prepared = await Promise.all(
+        incoming.map(async (file) => {
+          const ready = await prepareCaptureFile(file);
+          return { file: ready, preview: URL.createObjectURL(ready) };
+        })
+      );
+      if (filesRef.current.length + prepared.length > MAX_FILES) {
+        prepared.forEach((item) => URL.revokeObjectURL(item.preview));
+        setError("Puedes enviar un máximo de 5 imágenes por operación.");
+        return;
+      }
+      setFiles((previous) => {
+        const next = [...previous, ...prepared];
+        filesRef.current = next;
+        return next;
+      });
+    } catch {
+      setError("No se pudieron preparar las imágenes seleccionadas. Inténtalo de nuevo.");
+    } finally {
+      setPreparingFiles(false);
+    }
   };
 
   const removeFile = (index) => {
-    setFiles((previous) => previous.filter((_, i) => i !== index));
+    setFiles((previous) => {
+      const removed = previous[index];
+      if (removed?.preview) URL.revokeObjectURL(removed.preview);
+      const next = previous.filter((_, i) => i !== index);
+      filesRef.current = next;
+      return next;
+    });
   };
 
-  const loadHistory = async () => {
+  const loadHistory = useCallback(async ({ silent = false } = {}) => {
     const id = patientId;
-    setHistoryError("");
-    if (!id) {
-      setHistoryError("Introduce el identificador del paciente para consultar su historial.");
-      return;
-    }
-    const token = getAuthToken();
-    if (!token) {
-      setHistoryError("Tu sesión no contiene un token. Inicia sesión de nuevo.");
-      return;
+    if (!silent) {
+      setHistoryError("");
+      if (!id) {
+        setHistoryError("Introduce el identificador del paciente para consultar su historial.");
+        return;
+      }
+      const token = getAuthToken();
+      if (!token) {
+        setHistoryError("Tu sesión no contiene un token. Inicia sesión de nuevo.");
+        return;
+      }
+      setHistoryLoading(true);
+    } else {
+      if (!id) return;
+      if (!getAuthToken()) return;
     }
 
-    setHistoryLoading(true);
+    const seq = historySeqRef.current + 1;
+    historySeqRef.current = seq;
     try {
       const response = await authenticatedFetch(
         `${API_BASE}/patient-captures/${encodeURIComponent(id)}`
@@ -215,14 +249,56 @@ export default function PatientCapture() {
       if (!response.ok) {
         throw new Error(body.detail || `La API respondió con el estado ${response.status}.`);
       }
-      setHistory(Array.isArray(body.captures) ? body.captures : []);
+      // Solo la consulta más reciente actualiza el historial.
+      if (seq === historySeqRef.current) {
+        setHistory(Array.isArray(body.captures) ? body.captures : []);
+      }
     } catch (err) {
-      setHistoryError(err.message || "No se pudo consultar el historial.");
-      setHistory([]);
+      if (!silent && seq === historySeqRef.current) {
+        setHistoryError(err.message || "No se pudo consultar el historial.");
+        setHistory([]);
+      }
     } finally {
-      setHistoryLoading(false);
+      if (!silent) setHistoryLoading(false);
     }
-  };
+  }, [patientId]);
+
+  // Al abrir la pantalla se muestra el historial sin obligar a pulsar el botón.
+  useEffect(() => {
+    if (!patientId) return;
+    loadHistory({ silent: true });
+  }, [patientId, loadHistory]);
+
+  // Mientras haya capturas en cola o analizándose, actualizar el estado solo.
+  const hasPendingAnalysis = history.some((capture) =>
+    ["queued", "processing", "retrying"].includes(capture?.analysis_status)
+  );
+  useEffect(() => {
+    if (!patientId || !hasPendingAnalysis) return undefined;
+    const timer = setInterval(() => {
+      loadHistory({ silent: true });
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [patientId, hasPendingAnalysis, loadHistory]);
+
+  // Reintenta automáticamente la bandeja en cuanto vence el próximo intento,
+  // sin esperar al ciclo de 45 segundos.
+  useEffect(() => {
+    const scheduled = outboxItems.filter(
+      (item) => item.status !== "blocked" && item.next_retry_at
+    );
+    if (!scheduled.length) return undefined;
+    const now = Date.now();
+    const nextTimes = scheduled.map((item) => {
+      const value = new Date(item.next_retry_at).getTime();
+      return Number.isFinite(value) ? value : now + 10_000;
+    });
+    const delay = Math.max(1000, Math.min(Math.min(...nextTimes) - now, 5 * 60_000)) + 300;
+    const timer = setTimeout(() => {
+      syncOutboxRef.current?.();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [outboxItems]);
 
   const refreshOutbox = useCallback(async () => {
     if (!patientId) {
@@ -234,7 +310,11 @@ export default function PatientCapture() {
       setOutboxItems(items);
       return items;
     } catch (err) {
-      setOutboxError(err?.message || "No se pudo consultar la bandeja de salida.");
+      // La bandeja local es una comodidad (evita perder el envío si falla la
+      // red), no un requisito para subir. Si el navegador la bloquea, se omite
+      // sin mostrar un error técnico alarmante.
+      console.warn("No se pudo consultar la bandeja local de envíos:", err);
+      setOutboxItems([]);
       return [];
     }
   }, [patientId]);
@@ -246,7 +326,10 @@ export default function PatientCapture() {
       type: "upload_failed",
       error: {
         message: result.error || "No se pudo enviar el lote de imágenes.",
-        detail: result.body?.detail || result.error || "",
+        detail:
+          [result.technical_error, result.body?.detail].filter(Boolean).join(" | ") ||
+          result.error ||
+          "",
         status: status || null,
         code: status ? `http_${status}` : "network_error",
       },
@@ -333,17 +416,20 @@ export default function PatientCapture() {
       }
 
       if (synced > 0) {
+        setError("");
+        setOutboxError("");
         setMessage(
           synced === 1
             ? "1 envío pendiente se sincronizó correctamente."
             : `${synced} envíos pendientes se sincronizaron correctamente.`
         );
-        await loadHistory();
+        await loadHistory({ silent: true });
       }
       await flushPendingIncidents();
       await refreshOutbox();
     } catch (err) {
-      setOutboxError(err?.message || "No se pudo sincronizar la bandeja de salida.");
+      // Un fallo de IndexedDB no debe tapar el resultado de una subida directa.
+      console.warn("No se pudo sincronizar la bandeja local de envíos:", err);
     } finally {
       syncingRef.current = false;
       setOutboxBusy(false);
@@ -362,7 +448,8 @@ export default function PatientCapture() {
       await deleteOutboxItem(item.id);
       await refreshOutbox();
     } catch (err) {
-      setOutboxError(err?.message || "No se pudo eliminar el envío pendiente.");
+      console.warn("No se pudo eliminar el envío pendiente de la bandeja local:", err);
+      setOutboxError("No se pudo eliminar el envío pendiente de este dispositivo. Inténtalo de nuevo.");
     }
   };
 
@@ -458,16 +545,17 @@ export default function PatientCapture() {
       files: files.map((item) => item.file),
     });
 
+    // Guardar la copia local es opcional: si el navegador tiene IndexedDB
+    // restringido o sin cuota, el envío directo se intenta igualmente y no se
+    // muestra un error alarmante si el servidor confirma la subida.
     let storedOnDevice = false;
     try {
       await putOutboxItem(outboxItem);
       storedOnDevice = true;
       setOutboxItems(await listOutboxItems(patientId));
     } catch (err) {
-      setOutboxError(
-        err?.message ||
-          "No se pudo guardar la imagen en este dispositivo. Mantén la selección e inténtalo de nuevo."
-      );
+      storedOnDevice = false;
+      console.warn("No se pudo guardar la copia local del envío:", err);
     }
 
     setLoading(true);
@@ -479,19 +567,23 @@ export default function PatientCapture() {
         const body = outcome.result.body || {};
         setUploaded(Array.isArray(body.captures) ? body.captures : []);
         setMessage(body.message || "Imágenes enviadas correctamente.");
+        setError("");
+        setOutboxError("");
         setFiles([]);
+        filesRef.current = [];
         setNotes("");
-        await loadHistory();
+        await loadHistory({ silent: true });
         await flushPendingIncidents();
       } else {
-        const baseMessage = outcome.result.error || "No se pudo conectar con el backend.";
+        const baseMessage = outcome.result.error || "No se pudo conectar con el servidor.";
         setError(
           storedOnDevice
-            ? `${baseMessage} La imagen quedó guardada en este dispositivo y se reenviará automáticamente cuando vuelva la conexión.`
-            : `${baseMessage} No se pudo guardar la imagen en este dispositivo; mantén la selección e inténtalo de nuevo.`
+            ? `${baseMessage} La imagen quedó guardada en este dispositivo y se reintentará automáticamente.`
+            : `${baseMessage} La selección sigue en pantalla; vuelve a pulsar «Enviar» para reintentarlo.`
         );
         if (storedOnDevice) {
           setFiles([]);
+          filesRef.current = [];
           setNotes("");
         }
       }
@@ -678,10 +770,12 @@ export default function PatientCapture() {
                     variant="outlined"
                     startIcon={<CloudUploadOutlinedIcon />}
                     onClick={() => inputRef.current?.click()}
-                    disabled={!canUpload || loading}
+                    disabled={!canUpload || loading || preparingFiles}
                     sx={{ mt: 3, py: 2, borderStyle: "dashed", borderWidth: 2 }}
                   >
-                    Seleccionar imágenes desde el móvil o el ordenador
+                    {preparingFiles
+                      ? "Preparando imágenes..."
+                      : "Seleccionar imágenes desde el móvil o el ordenador"}
                   </Button>
                   <Stack direction="row" spacing={1} alignItems="center" mt={1}>
                     <ImageOutlinedIcon fontSize="small" color="action" />
@@ -719,11 +813,21 @@ export default function PatientCapture() {
                     type="submit"
                     variant="contained"
                     fullWidth
-                    disabled={!canUpload || loading}
-                    startIcon={loading ? <CircularProgress size={18} color="inherit" /> : <CloudUploadOutlinedIcon />}
+                    disabled={!canUpload || loading || preparingFiles}
+                    startIcon={
+                      loading || preparingFiles ? (
+                        <CircularProgress size={18} color="inherit" />
+                      ) : (
+                        <CloudUploadOutlinedIcon />
+                      )
+                    }
                     sx={{ mt: 3, py: 1.5 }}
                   >
-                    {loading ? "Enviando imágenes..." : `Enviar ${files.length || ""} imagen(es)`}
+                    {loading
+                      ? "Enviando imágenes..."
+                      : preparingFiles
+                        ? "Preparando imágenes..."
+                        : `Enviar ${files.length || ""} imagen(es)`}
                   </Button>
                 </form>
 
@@ -748,7 +852,7 @@ export default function PatientCapture() {
                     )}
                     <Button
                       variant="outlined"
-                      onClick={loadHistory}
+                      onClick={() => loadHistory()}
                       disabled={historyLoading}
                       startIcon={historyLoading ? <CircularProgress size={16} /> : <ImageOutlinedIcon />}
                     >
