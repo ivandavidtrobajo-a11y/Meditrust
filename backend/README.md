@@ -75,6 +75,9 @@ Las capturas de pacientes se almacenan primero en MongoDB GridFS. Cada imagen ge
 - `CAPTURE_ANALYSIS_RETRY_BASE_SECONDS` y `CAPTURE_ANALYSIS_RETRY_MAX_SECONDS`: espera creciente entre reintentos de una tarea (15 s inicial y tope de 120 s por defecto).
 - `CAPTURE_PROVIDER_HTTP_ATTEMPTS` y `CAPTURE_PROVIDER_RETRY_SECONDS`: reintentos inmediatos ante HTTP 429/5xx transitorios del proveedor (3 intentos con 1,5 s inicial por defecto). Los timeouts de lectura no se reintentan en la misma llamada.
 - `CAPTURE_ANALYSIS_CONCURRENCY`: tareas de análisis procesadas a la vez (2 por defecto).
+- `CAPTURE_ANALYSIS_LONG_RETRY_HOURS`, `CAPTURE_ANALYSIS_LONG_RETRY_ATTEMPTS`: tras agotar los intentos rápidos, los fallos transitorios del proveedor (429/5xx/timeout/conexión) se siguen reintentando con esperas largas durante esa ventana (24 h y 60 intentos por defecto) en lugar de quedar fallidos para siempre.
+- `CAPTURE_ANALYSIS_QUOTA_RETRY_SECONDS`, `CAPTURE_ANALYSIS_LONG_RETRY_BASE_SECONDS` y `CAPTURE_ANALYSIS_LONG_RETRY_MAX_SECONDS`: espera de los reintentos largos. Si el 429 indica cuota agotada empieza en 900 s; el resto de fallos transitorios en 300 s; tope común de 1800 s. Los 429 por cuota no se reintentan dentro de la misma llamada.
+- Al arrancar, el trabajador reencola las capturas que habían quedado en `analysis_failed` por un error transitorio dentro de la ventana de gracia. La paciente también puede reintentar manualmente desde el detalle de la captura (`POST /patient-captures/{patient_id}/{gridfs_id}/reanalyze`).
 - `CAPTURE_ANALYSIS_POLL_SECONDS`: intervalo de consulta de la cola (3 segundos por defecto).
 - `CAPTURE_ANALYSIS_LEASE_MINUTES`: tiempo tras el que una tarea bloqueada se puede recuperar (10 minutos por defecto).
 

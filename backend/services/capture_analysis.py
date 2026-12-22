@@ -11,6 +11,12 @@ PROMPT_VERSION = "capture-extraction-v1"
 SYSTEM_PROMPT = """Extrae exclusivamente datos visibles de la imagen. No diagnostiques ni infieras enfermedades. Devuelve JSON válido: {"readings":{"systolic_bp":null,"diastolic_bp":null,"heart_rate":null,"spo2":null,"measurement_time":null,"units":{}},"image_quality":"readable|unreadable|partial","uncertainties":[],"notes":""}. Valores numéricos como números; ausentes como null. No emitas recomendaciones clínicas."""
 
 RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}
+TRANSIENT_ERROR_CODES = {
+    "provider_rate_limited",
+    "provider_server_error",
+    "provider_timeout",
+    "provider_connection_error",
+}
 
 
 def now():
@@ -69,6 +75,51 @@ def _retry_after_seconds(response):
         return None
 
 
+def _is_quota_exhausted(response):
+    """Distingue el 429 por cuota agotada (no se recupera en segundos)."""
+    if response is None or getattr(response, "status_code", None) != 429:
+        return False
+    text = str(getattr(response, "text", "") or "").lower()
+    markers = (
+        "exceeded your current quota",
+        "quota exceeded",
+        "check your plan and billing",
+        "billing details",
+    )
+    return any(marker in text for marker in markers)
+
+
+def _long_retry_max_hours():
+    return _env_float("CAPTURE_ANALYSIS_LONG_RETRY_HOURS", 24.0, 0.0, 168.0)
+
+
+def _long_retry_max_attempts():
+    return _env_int("CAPTURE_ANALYSIS_LONG_RETRY_ATTEMPTS", 60, 0, 1000)
+
+
+def _long_retry_delay_seconds(long_attempt, quota=False):
+    """Espera larga tras agotar los intentos rápidos por un fallo transitorio.
+
+    Si el proveedor agotó la cuota, la primera espera es mayor (15 minutos por
+    defecto) para no seguir gastando peticiones mientras siga agotada.
+    """
+    name = "CAPTURE_ANALYSIS_QUOTA_RETRY_SECONDS" if quota else "CAPTURE_ANALYSIS_LONG_RETRY_BASE_SECONDS"
+    default = 900.0 if quota else 300.0
+    base = _env_float(name, default, 0.0, 86400.0)
+    cap = _env_float("CAPTURE_ANALYSIS_LONG_RETRY_MAX_SECONDS", 1800.0, 0.0, 86400.0)
+    exponent = min(max(int(long_attempt or 1) - 1, 0), 10)
+    return min(cap, base * (2 ** exponent))
+
+
+def _as_utc(value):
+    """MongoDB devuelve fechas UTC sin zona; se normalizan para poder restarlas."""
+    if value is None:
+        return None
+    if getattr(value, "tzinfo", None) is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
 def _post_with_retries(url, *, headers, json_payload, timeout, provider):
     """Reintenta errores transitorios del proveedor sin bloquear al trabajador.
 
@@ -98,6 +149,10 @@ def _post_with_retries(url, *, headers, json_payload, timeout, provider):
                 time.sleep(sleep_for)
             continue
         if response.status_code in RETRYABLE_HTTP_STATUS and attempt < attempts:
+            if _is_quota_exhausted(response):
+                # La cuota agotada no vuelve en segundos: se devuelve la
+                # respuesta para que el trabajo programe una espera larga.
+                return response
             sleep_for = _retry_after_seconds(response)
             if sleep_for is None:
                 sleep_for = base_delay * (2 ** (attempt - 1))
@@ -354,6 +409,47 @@ class CaptureAnalysisManager:
         result=db.capture_analysis_jobs.insert_one({"patient_id":patient_id,"gridfs_id":gridfs_id,"filename":filename,"provider":provider,"model":model,"status":"queued","attempts":0,"max_attempts":_max_attempts(),"created_at":stamp,"updated_at":stamp,"next_attempt_at":stamp,"requested_by":actor_id,"job_type":job_type})
         db.patient_capture_records.update_one({"patient_id":patient_id,"gridfs_id":gridfs_id},{"$set":{"analysis_status":"queued","analysis_updated_at":stamp}})
         return str(result.inserted_id)
+    def requeue_failed_transient(self,within_hours=None):
+        """Reencola análisis que fallaron definitivamente por un error transitorio.
+
+        Versiones anteriores marcaban como fallidas las capturas tras agotar
+        los intentos rápidos aunque el proveedor estuviera limitado por cuota.
+        Si aún están dentro de la ventana de gracia se les da otra oportunidad
+        con la misma espera larga que usa el trabajador.
+        """
+        db=get_db(); stamp=now()
+        hours=_long_retry_max_hours() if within_hours is None else float(within_hours)
+        if hours<=0:
+            return 0
+        cutoff=stamp-timedelta(hours=hours)
+        requeued=0
+        jobs=db.capture_analysis_jobs.find({
+            "status":"failed",
+            "last_error_code":{"$in":sorted(TRANSIENT_ERROR_CODES)},
+            "created_at":{"$gte":cutoff},
+        })
+        for job in jobs:
+            record=db.patient_capture_records.find_one(
+                {"patient_id":job.get("patient_id"),"gridfs_id":job.get("gridfs_id")},
+                {"analysis_status":1},
+            )
+            if not record or record.get("analysis_status")!="analysis_failed":
+                continue
+            quota=job.get("last_error_code")=="provider_rate_limited"
+            next_at=stamp+timedelta(seconds=_long_retry_delay_seconds(1,quota=quota))
+            result=db.capture_analysis_jobs.update_one(
+                {"_id":job["_id"],"status":"failed"},
+                {"$set":{"status":"retry","next_attempt_at":next_at,"updated_at":stamp}},
+            )
+            if not result.modified_count:
+                continue
+            requeued+=1
+            db.patient_capture_records.update_one(
+                {"patient_id":job.get("patient_id"),"gridfs_id":job.get("gridfs_id"),"analysis_status":"analysis_failed"},
+                {"$set":{"analysis_status":"retrying","analysis_updated_at":stamp}},
+            )
+        return requeued
+
     def claim(self):
         db=get_db(); stamp=now()
         stale=stamp-timedelta(minutes=int(os.getenv("CAPTURE_ANALYSIS_LEASE_MINUTES","10")))
@@ -431,12 +527,25 @@ class CaptureAnalysisManager:
                 code="image_read_error"
             response=getattr(exc,"response",None)
             response_status=getattr(response,"status_code",None)
+            quota_exhausted=_is_quota_exhausted(response)
             permanent=code in {"provider_auth_error","provider_model_not_found","model_invalid_response"}
             max_attempts=int(job.get("max_attempts") or _max_attempts())
             final=attempts>=max_attempts or permanent
+            delay=_retry_delay_seconds(attempts)
+            if final and code in TRANSIENT_ERROR_CODES and not permanent:
+                # Un fallo transitorio del proveedor (cuota agotada, 503,
+                # timeout, corte de conexión) no es definitivo tras los
+                # intentos rápidos: se sigue reintentando con esperas largas
+                # dentro de la ventana de gracia configurada.
+                long_attempts=attempts-max_attempts+1
+                created_at=_as_utc(job.get("created_at")) or finished
+                max_hours=_long_retry_max_hours()
+                within_window=max_hours>0 and (finished-created_at)<timedelta(hours=max_hours)
+                if within_window and long_attempts<=_long_retry_max_attempts():
+                    final=False
+                    delay=_long_retry_delay_seconds(long_attempts,quota=quota_exhausted)
             detail=_analysis_error_detail(exc)
             db.capture_analysis_runs.update_one({"_id":run_id},{"$set":{"status":"provider_error","error":detail,"error_code":code,"error_stage":stage,"finished_at":finished}})
-            delay=_retry_delay_seconds(attempts)
             job_update={"status":"failed" if final else "retry","attempts":attempts,"last_error":detail,"last_error_code":code,"last_error_stage":stage,"updated_at":finished}
             next_retry_at=finished+timedelta(seconds=delay)
             if not final:

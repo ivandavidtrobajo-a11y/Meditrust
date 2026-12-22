@@ -57,7 +57,11 @@ from services.authorization import (
     security as bearer_security,
 )
 from services.clinical_workflow import router as clinical_workflow_router
-from services.capture_analysis import manager as capture_analysis_manager
+from services.capture_analysis import (
+    TRANSIENT_ERROR_CODES as TRANSIENT_ANALYSIS_ERROR_CODES,
+    _analysis_error_message,
+    manager as capture_analysis_manager,
+)
 from services.incident_plugins import list_plugins
 from services.incidents import (
     IncidentError,
@@ -316,6 +320,15 @@ def start_capture_analysis_worker():
     _restaurar_dataset_local()
     _reindexar_dataset_antiguo()
     capture_analysis_manager.start()
+    try:
+        requeued = capture_analysis_manager.requeue_failed_transient()
+        if requeued:
+            logging.info(
+                "Se reencolaron %s análisis fallidos por errores transitorios del proveedor.",
+                requeued,
+            )
+    except Exception:
+        logging.exception("No se pudieron reencolar los análisis fallidos por errores transitorios.")
 
 
 class QuestionRequest(BaseModel):
@@ -1592,6 +1605,11 @@ def list_patient_captures(patient_id: str, current_user=Depends(get_current_user
                 "image_quality": latest.get("image_quality"),
                 "started_at": latest.get("started_at").isoformat() if latest.get("started_at") else None,
             }
+            error_code = latest.get("error_code")
+            if error_code or classification == "provider_error":
+                error_code = error_code or "analysis_error"
+                item["analysis"]["error_code"] = error_code
+                item["analysis"]["error_message"] = _analysis_error_message(error_code)
             latest_review = database["capture_analysis_reviews"].find_one(
                 {"patient_id": patient_id, "gridfs_id": item["gridfs_id"]},
                 sort=[("reviewed_at", -1)],
@@ -1607,7 +1625,73 @@ def list_patient_captures(patient_id: str, current_user=Depends(get_current_user
                     )
         else:
             item["analysis"] = None
+        if item.get("analysis") is not None:
+            item["analysis"]["can_retry"] = bool(
+                item.get("analysis_status") == "analysis_failed"
+                and item["analysis"].get("error_code") in TRANSIENT_ANALYSIS_ERROR_CODES
+            )
+            if item.get("analysis_status") == "retrying":
+                pending_job = database["capture_analysis_jobs"].find_one(
+                    {"patient_id": patient_id, "gridfs_id": item["gridfs_id"],
+                     "status": {"$in": ["queued", "retry", "processing"]}},
+                    {"next_attempt_at": 1, "status": 1},
+                    sort=[("created_at", -1)],
+                )
+                next_attempt = (pending_job or {}).get("next_attempt_at")
+                if isinstance(next_attempt, datetime):
+                    item["analysis"]["next_retry_at"] = next_attempt.isoformat()
     return {"patient_id": patient_id, "captures": captures}
+
+
+@app.post("/patient-captures/{patient_id}/{gridfs_id}/reanalyze", status_code=202)
+def patient_reanalyze_capture(
+    patient_id: str,
+    gridfs_id: str,
+    current_user=Depends(get_current_user),
+):
+    """Reintenta el análisis de una captura que falló por un error transitorio.
+
+    La paciente puede recuperar sus propias capturas sin esperar al médico o
+    al administrador; también lo puede usar un médico con asignación activa.
+    """
+    database = get_db()
+    require_patient_access(current_user, patient_id, database)
+    record = database.patient_capture_records.find_one(
+        {"patient_id": patient_id, "gridfs_id": gridfs_id}
+    )
+    if record is None:
+        raise HTTPException(status_code=404, detail="Captura no encontrada.")
+    active = database.capture_analysis_jobs.find_one({
+        "patient_id": patient_id,
+        "gridfs_id": gridfs_id,
+        "status": {"$in": ["queued", "retry", "processing"]},
+    })
+    if active:
+        raise HTTPException(status_code=409, detail="El análisis de esta captura ya está en curso.")
+    latest_run = database.capture_analysis_runs.find_one(
+        {"patient_id": patient_id, "gridfs_id": gridfs_id},
+        {"error_code": 1, "status": 1},
+        sort=[("started_at", -1)],
+    )
+    if latest_run is not None and latest_run.get("error_code") not in TRANSIENT_ANALYSIS_ERROR_CODES:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Esta captura no se puede reintentar automáticamente porque la "
+                "imagen no se pudo leer; vuelve a subir una captura más nítida."
+            ),
+        )
+    try:
+        job_id = capture_analysis_manager.enqueue(
+            patient_id,
+            gridfs_id,
+            record.get("original_filename") or "reanálisis",
+            actor_id=str(current_user["_id"]),
+            job_type="manual_reanalysis",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="No se pudo encolar el análisis: " + str(exc))
+    return {"job_id": job_id, "status": "queued"}
 
 
 

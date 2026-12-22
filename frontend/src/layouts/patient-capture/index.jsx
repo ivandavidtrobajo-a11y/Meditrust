@@ -61,6 +61,8 @@ export default function PatientCapture() {
   const [imageUrls, setImageUrls] = useState({});
   const [imageLoading, setImageLoading] = useState("");
   const [selectedCaptureId, setSelectedCaptureId] = useState("");
+  const [retryingAnalysisId, setRetryingAnalysisId] = useState("");
+  const [retryAnalysisError, setRetryAnalysisError] = useState("");
   const [expandedImage, setExpandedImage] = useState(null);
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
   const [relationshipStatus, setRelationshipStatus] = useState("loading");
@@ -77,6 +79,13 @@ export default function PatientCapture() {
   const canUpload = relationshipStatus === "active";
   const selectedCapture = history.find((capture) => capture.gridfs_id === selectedCaptureId) || null;
   const selectedStatus = getAnalysisStatus(selectedCapture?.analysis_status);
+  const selectedAnalysis = selectedCapture?.analysis || null;
+  const selectedHasProviderError = Boolean(
+    selectedAnalysis && (selectedAnalysis.status === "provider_error" || selectedAnalysis.error_code)
+  );
+  const selectedPendingAnalysis = ["queued", "processing", "retrying"].includes(
+    selectedCapture?.analysis_status
+  );
 
   const loadRelationships = useCallback(async () => {
     setRelationshipStatus("loading");
@@ -495,11 +504,38 @@ export default function PatientCapture() {
   };
 
   const openCaptureDetail = (capture) => {
+    setRetryAnalysisError("");
     setSelectedCaptureId(capture.gridfs_id);
     if (!imageUrls[capture.gridfs_id]) toggleImage(capture);
   };
 
-  const closeCaptureDetail = () => setSelectedCaptureId("");
+  const closeCaptureDetail = () => {
+    setRetryAnalysisError("");
+    setSelectedCaptureId("");
+  };
+
+  const retryCaptureAnalysis = async (capture) => {
+    if (!capture) return;
+    setRetryAnalysisError("");
+    setRetryingAnalysisId(capture.gridfs_id);
+    try {
+      const response = await authenticatedFetch(
+        `${API_BASE}/patient-captures/${encodeURIComponent(capture.patient_id)}/${encodeURIComponent(capture.gridfs_id)}/reanalyze`,
+        { method: "POST" }
+      );
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(body.detail || `No se pudo reintentar el análisis (HTTP ${response.status}).`);
+      }
+      setHistoryError("");
+      setMessage("Análisis reenviado. El estado se actualizará automáticamente cuando esté listo.");
+      await loadHistory({ silent: true });
+    } catch (err) {
+      setRetryAnalysisError(err.message || "No se pudo reintentar el análisis. Inténtalo de nuevo.");
+    } finally {
+      setRetryingAnalysisId("");
+    }
+  };
 
   const openExpandedImage = (capture) => {
     const url = capture ? imageUrls[capture.gridfs_id] : null;
@@ -1003,13 +1039,57 @@ export default function PatientCapture() {
                 <Typography variant="subtitle2" fontWeight={700} mb={1}>
                   Mediciones extraídas
                 </Typography>
-                {selectedCapture.analysis?.readings ? (
+                {selectedHasProviderError ? (
                   <>
-                    <CaptureReadings readings={selectedCapture.analysis.readings} />
+                    <Alert severity={selectedPendingAnalysis ? "info" : "warning"}>
+                      <Typography variant="body2">
+                        {selectedAnalysis?.error_message || "El análisis no se pudo completar por un problema temporal del servicio."}
+                      </Typography>
+                      <Typography variant="body2" sx={{ mt: 0.5 }}>
+                        {selectedCapture.analysis_status === "retrying"
+                          ? `Se reintentará automáticamente${selectedAnalysis?.next_retry_at ? ` a las ${formatDateTime(selectedAnalysis.next_retry_at)}` : ""}.`
+                          : selectedPendingAnalysis
+                            ? "El análisis está en curso. El estado se actualizará automáticamente."
+                            : selectedAnalysis?.can_retry
+                              ? "El servicio de análisis no está disponible en este momento. Puedes reintentarlo ahora."
+                              : "No se pudo completar el análisis automático de esta captura."}
+                      </Typography>
+                    </Alert>
+                    {selectedCapture.analysis_status === "analysis_failed" && selectedAnalysis?.can_retry && (
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        sx={{ mt: 1 }}
+                        disabled={retryingAnalysisId === selectedCapture.gridfs_id}
+                        startIcon={
+                          retryingAnalysisId === selectedCapture.gridfs_id
+                            ? <CircularProgress size={16} />
+                            : undefined
+                        }
+                        onClick={() => retryCaptureAnalysis(selectedCapture)}
+                      >
+                        {retryingAnalysisId === selectedCapture.gridfs_id ? "Reintentando..." : "Reintentar análisis"}
+                      </Button>
+                    )}
+                    {retryAnalysisError && (
+                      <Alert severity="error" sx={{ mt: 1 }}>{retryAnalysisError}</Alert>
+                    )}
+                  </>
+                ) : selectedAnalysis?.readings ? (
+                  <>
+                    <CaptureReadings readings={selectedAnalysis.readings} />
                     <Alert severity="info" sx={{ mt: 1 }}>
                       Estos valores se extraen automáticamente de la imagen y no constituyen un diagnóstico.
                     </Alert>
                   </>
+                ) : selectedPendingAnalysis ? (
+                  <Typography variant="body2" color="text.secondary">
+                    El análisis está en curso; las mediciones aparecerán aquí automáticamente.
+                  </Typography>
+                ) : selectedCapture.analysis_status === "analysis_failed" ? (
+                  <Typography variant="body2" color="text.secondary">
+                    No hay mediciones disponibles porque el análisis no se completó.
+                  </Typography>
                 ) : (
                   <Typography variant="body2" color="text.secondary">
                     Todavía no hay mediciones disponibles para esta captura.
