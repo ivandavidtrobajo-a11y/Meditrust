@@ -19,6 +19,7 @@ class FakeCollection:
         self.updates = []
         self.inserted = []
         self.find_result = []
+        self.find_one_result = None
 
     def insert_one(self, document):
         self.inserted.append(document)
@@ -32,7 +33,7 @@ class FakeCollection:
         return list(self.find_result)
 
     def find_one(self, *args, **kwargs):
-        return self.find_result[0] if self.find_result else None
+        return self.find_one_result
 
 
 class FakeDatabase:
@@ -286,7 +287,7 @@ class ProviderFailureStateTests(unittest.TestCase):
         job["status"] = "failed"
         job["last_error_code"] = "provider_rate_limited"
         database["capture_analysis_jobs"].find_result = [job]
-        database["patient_capture_records"].find_result = [{"analysis_status": "analysis_failed"}]
+        database["patient_capture_records"].find_one_result = {"analysis_status": "analysis_failed"}
 
         with patch.object(analysis, "get_db", return_value=database):
             requeued = analysis.CaptureAnalysisManager().requeue_failed_transient()
@@ -304,7 +305,23 @@ class ProviderFailureStateTests(unittest.TestCase):
         job["status"] = "failed"
         job["last_error_code"] = "provider_server_error"
         database["capture_analysis_jobs"].find_result = [job]
-        database["patient_capture_records"].find_result = [{"analysis_status": "needs_review"}]
+        database["patient_capture_records"].find_one_result = {"analysis_status": "needs_review"}
+
+        with patch.object(analysis, "get_db", return_value=database):
+            requeued = analysis.CaptureAnalysisManager().requeue_failed_transient()
+
+        self.assertEqual(requeued, 0)
+        self.assertEqual(database["capture_analysis_jobs"].updates, [])
+        self.assertEqual(database["patient_capture_records"].updates, [])
+
+    def test_requeue_skips_jobs_that_already_have_an_active_attempt(self):
+        database = FakeDatabase()
+        job = self._job()
+        job["status"] = "failed"
+        job["last_error_code"] = "provider_rate_limited"
+        database["capture_analysis_jobs"].find_result = [job]
+        database["capture_analysis_jobs"].find_one_result = {"status": "retry"}
+        database["patient_capture_records"].find_one_result = {"analysis_status": "analysis_failed"}
 
         with patch.object(analysis, "get_db", return_value=database):
             requeued = analysis.CaptureAnalysisManager().requeue_failed_transient()

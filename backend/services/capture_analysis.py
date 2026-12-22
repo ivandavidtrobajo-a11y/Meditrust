@@ -435,6 +435,14 @@ class CaptureAnalysisManager:
             )
             if not record or record.get("analysis_status")!="analysis_failed":
                 continue
+            active=db.capture_analysis_jobs.find_one({
+                "patient_id":job.get("patient_id"),
+                "gridfs_id":job.get("gridfs_id"),
+                "status":{"$in":["queued","retry","processing"]},
+            })
+            if active:
+                # Ya hay otro intento programado o en curso para esta captura.
+                continue
             quota=job.get("last_error_code")=="provider_rate_limited"
             next_at=stamp+timedelta(seconds=_long_retry_delay_seconds(1,quota=quota))
             result=db.capture_analysis_jobs.update_one(
