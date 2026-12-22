@@ -1,5 +1,6 @@
 """Tests for patient-initiated capture reanalysis endpoint."""
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
@@ -107,6 +108,18 @@ class PatientReanalyzeEndpointTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 403)
         manager.enqueue.assert_not_called()
+
+
+class IsoUtcTests(unittest.TestCase):
+    def test_naive_mongo_datetime_is_marked_as_utc(self):
+        naive = datetime(2026, 12, 22, 0, 46, 26, 998000)
+        self.assertEqual(backend_main._iso_utc(naive), "2026-12-22T00:46:26.998000+00:00")
+
+    def test_aware_datetime_keeps_its_offset_and_other_values_pass_through(self):
+        aware = datetime(2026, 12, 22, 0, 46, 26, tzinfo=timezone.utc)
+        self.assertEqual(backend_main._iso_utc(aware), "2026-12-22T00:46:26+00:00")
+        self.assertIsNone(backend_main._iso_utc(None))
+        self.assertEqual(backend_main._iso_utc("texto"), "texto")
 
 
 if __name__ == "__main__":
