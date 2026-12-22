@@ -103,6 +103,8 @@ def _json_safe(value):
     if isinstance(value, ObjectId):
         return str(value)
     if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
         return value.isoformat()
     if isinstance(value, dict):
         return {key: _json_safe(item) for key, item in value.items()}

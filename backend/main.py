@@ -134,6 +134,20 @@ if bootstrap_email and bootstrap_password and not db.users.find_one({"email": bo
     logging.info("Bootstrap administrator created from environment configuration.")
 
 
+def _iso_utc(value):
+    """Fecha ISO 8601 con zona horaria explícita.
+
+    PyMongo devuelve las fechas de MongoDB como UTC sin zona; si se envían así
+    al navegador, `new Date(...)` las interpreta como hora local y las muestra
+    desplazadas. Se marca siempre UTC para que el cliente las convierta.
+    """
+    if not isinstance(value, datetime):
+        return value
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
 def _restaurar_dataset_local():
     """Recupera el último Excel en modo mongomock.
 
@@ -567,7 +581,7 @@ def _admin_relationship_map(users) -> dict:
                 "name": profile.get("name", ""),
                 "email": profile.get("email", ""),
                 "role": normalize_role(profile.get("role")),
-                "linked_at": linked_at.isoformat() if linked_at else None,
+                "linked_at": _iso_utc(linked_at) if linked_at else None,
             })
 
     for items in relationships.values():
@@ -584,8 +598,8 @@ def _admin_user_payload(user: dict, relationships=None) -> dict:
         "email": user.get("email", ""),
         "role": normalize_role(user.get("role")),
         "is_active": user.get("is_active", True) is not False,
-        "created_at": created_at.isoformat() if created_at else None,
-        "updated_at": updated_at.isoformat() if updated_at else None,
+        "created_at": _iso_utc(created_at) if created_at else None,
+        "updated_at": _iso_utc(updated_at) if updated_at else None,
         "relationships": list(relationships or []),
     }
 
@@ -1160,7 +1174,7 @@ def _capture_public_payload(record):
         "content_type": record.get("content_type", ""),
         "size_bytes": int(record.get("size_bytes", 0) or 0),
         "analysis_status": record.get("analysis_status", "queued"),
-        "uploaded_at": uploaded_at.isoformat() if isinstance(uploaded_at, datetime) else uploaded_at,
+        "uploaded_at": _iso_utc(uploaded_at),
     }
 
 
@@ -1459,7 +1473,7 @@ async def upload_patient_captures(
                     "content_type": record.get("content_type", item["content_type"]),
                     "size_bytes": record.get("size_bytes", item["size"]),
                     "uploaded_at": (
-                        record_uploaded_at.isoformat()
+                        _iso_utc(record_uploaded_at)
                         if isinstance(record_uploaded_at, datetime)
                         else record_uploaded_at
                     ),
@@ -1587,9 +1601,9 @@ def list_patient_captures(patient_id: str, current_user=Depends(get_current_user
     )
     for item in captures:
         if item.get("uploaded_at"):
-            item["uploaded_at"] = item["uploaded_at"].isoformat()
+            item["uploaded_at"] = _iso_utc(item["uploaded_at"])
         if item.get("analysis_updated_at"):
-            item["analysis_updated_at"] = item["analysis_updated_at"].isoformat()
+            item["analysis_updated_at"] = _iso_utc(item["analysis_updated_at"])
         latest = database["capture_analysis_runs"].find_one(
             {"patient_id": patient_id, "gridfs_id": item["gridfs_id"]},
             {"raw_response": 0, "model_content": 0},
@@ -1603,7 +1617,7 @@ def list_patient_captures(patient_id: str, current_user=Depends(get_current_user
                 "readings": latest.get("readings", {}),
                 "review_reasons": latest.get("review_reasons", []),
                 "image_quality": latest.get("image_quality"),
-                "started_at": latest.get("started_at").isoformat() if latest.get("started_at") else None,
+                "started_at": _iso_utc(latest.get("started_at")) if latest.get("started_at") else None,
             }
             error_code = latest.get("error_code")
             if error_code or classification == "provider_error":
@@ -1621,7 +1635,7 @@ def list_patient_captures(patient_id: str, current_user=Depends(get_current_user
                 reviewed_at = latest_review.get("reviewed_at")
                 if reviewed_at:
                     item["analysis"]["reviewed_at"] = (
-                        reviewed_at.isoformat() if isinstance(reviewed_at, datetime) else reviewed_at
+                        _iso_utc(reviewed_at)
                     )
         else:
             item["analysis"] = None
@@ -1639,7 +1653,7 @@ def list_patient_captures(patient_id: str, current_user=Depends(get_current_user
                 )
                 next_attempt = (pending_job or {}).get("next_attempt_at")
                 if isinstance(next_attempt, datetime):
-                    item["analysis"]["next_retry_at"] = next_attempt.isoformat()
+                    item["analysis"]["next_retry_at"] = _iso_utc(next_attempt)
     return {"patient_id": patient_id, "captures": captures}
 
 

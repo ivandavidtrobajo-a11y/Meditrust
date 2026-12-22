@@ -37,6 +37,15 @@ def _uid(user):
     return str(user.get("_id", user.get("id", "")))
 
 
+def _iso_utc(value):
+    """ISO 8601 con zona explícita: MongoDB devuelve fechas UTC sin zona."""
+    if not isinstance(value, datetime):
+        return value
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
 def _patient_id_or_404(patient_id):
     try:
         return ObjectId(patient_id)
@@ -205,11 +214,11 @@ def list_doctor_patients(user=Depends(get_current_user)):
             "name": patient.get("name", ""),
             "email": patient.get("email", ""),
             "assignment_id": assignment["assignment_id"],
-            "assigned_at": assignment["created_at"].isoformat(),
+            "assigned_at": _iso_utc(assignment["created_at"]),
             "pregnancy": {
                 "due_date": profile.get("due_date") if profile else None,
                 "gestational_week": profile.get("gestational_week") if profile else None,
-                "updated_at": profile.get("updated_at").isoformat() if profile and profile.get("updated_at") else None,
+                "updated_at": _iso_utc(profile.get("updated_at")) if profile and profile.get("updated_at") else None,
             },
         })
     return {"patients": result, "total": len(result)}
@@ -280,7 +289,7 @@ def patient_relationships(user=Depends(get_current_user)):
                 "id": assignment["doctor_id"],
                 "name": doctor.get("name", ""),
                 "email": doctor.get("email", ""),
-                "assigned_at": assignment["created_at"].isoformat(),
+                "assigned_at": _iso_utc(assignment["created_at"]),
             })
     return {"doctors": doctors}
 

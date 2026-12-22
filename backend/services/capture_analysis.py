@@ -262,7 +262,7 @@ def classify(readings,quality,uncertainties):
 
 def serialize(v):
     if isinstance(v,ObjectId): return str(v)
-    if isinstance(v,datetime): return v.isoformat()
+    if isinstance(v,datetime): return _as_utc(v).isoformat()
     if isinstance(v,dict): return {str(k):serialize(x) for k,x in v.items()}
     if isinstance(v,list): return [serialize(x) for x in v]
     return v
